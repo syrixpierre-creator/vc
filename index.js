@@ -291,7 +291,11 @@ async function startDemonBot() {
             // Same as ES TEAMS (where .vv works): pair as Windows/Firefox, then once
             // linked connect as an ANDROID device — WhatsApp only delivers view-once
             // media to phone-type devices, not to "desktop/web" ones.
-            browser: (state.creds && state.creds.registered && typeof Browsers.android === 'function')
+            // PAIR_BROWSER=android (test server): the device is REGISTERED as an Android
+            // phone from the pairing itself — since Nov 2026 WhatsApp only sends view-once
+            // media to phone-type companions (Baileys issue #2930). Needs a Baileys build
+            // with Browsers.android (PR #2201, GitHub master). Not for WhatsApp Business.
+            browser: ((process.env.PAIR_BROWSER === 'android' || (state.creds && state.creds.registered)) && typeof Browsers.android === 'function')
                 ? Browsers.android('13')
                 : (typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome')),
             auth: {
@@ -731,6 +735,10 @@ async function startDemonBot() {
 
 async function main() {
     printLog('info', 'Starting QUEEN AKUMA BOT...');
+    try {
+        const B = require('@whiskeysockets/baileys').Browsers;
+        printLog('info', `Baileys ${(() => { try { return require('@whiskeysockets/baileys/package.json').version; } catch (_) { return '?'; } })()} — Browsers.android: ${typeof (B && B.android) === 'function' ? 'OUI' : 'NON'} — PAIR_BROWSER=${process.env.PAIR_BROWSER || 'windows'}`);
+    } catch (_) {}
     
     const sessionReady = await initializeSession();
     
