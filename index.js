@@ -295,7 +295,10 @@ async function startDemonBot() {
             // phone from the pairing itself — since Nov 2026 WhatsApp only sends view-once
             // media to phone-type companions (Baileys issue #2930). Needs a Baileys build
             // with Browsers.android (PR #2201, GitHub master). Not for WhatsApp Business.
-            browser: ((process.env.PAIR_BROWSER === 'android' || (state.creds && state.creds.registered)) && typeof Browsers.android === 'function')
+            // WhatsApp Business phones (creds.platform smba/smbi) refuse Android companions:
+            // those sessions stay Windows so they never get disconnected.
+            browser: ((process.env.PAIR_BROWSER === 'android' || (state.creds && state.creds.registered && !/^smb/i.test(String(state.creds.platform || ''))))
+                && typeof Browsers.android === 'function')
                 ? Browsers.android('13')
                 : (typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome')),
             auth: {

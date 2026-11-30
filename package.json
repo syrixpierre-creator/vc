@@ -1,7 +1,7 @@
 {
   "name": "queen-akuma",
   "version": "3.6.3",
-  "description": "QUEEN AKUMA \u2014 advanced multi-device WhatsApp bot (deploy-ready, command/ pack)",
+  "description": "QUEEN AKUMA — advanced multi-device WhatsApp bot (deploy-ready, command/ pack)",
   "main": "manager.js",
   "directories": {
     "lib": "lib",
@@ -41,7 +41,7 @@
     "@distube/ytdl-core": "^4.16.0",
     "@vreden/youtube_scraper": "^1.2.9",
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "file:vendor/baileys-official-bb0a87e.tgz",
     "acrcloud": "^1.4.0",
     "api-qasim": "^3.2.10",
     "awesome-phonenumber": "^5.9.0",
