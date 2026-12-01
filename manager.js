@@ -358,6 +358,14 @@ function startBot(bot) {
         updateBotConfig(bot.number, { enabled: false });
         setTimeout(() => stopBot(bot.number).then(() => { r.status = 'logged-out'; }), 1000);
       }
+      if (msg.status === 'refused') {
+        // WhatsApp keeps refusing this session (403/405): stop, no restart loop.
+        // Session files are kept; it is retried at the next manager restart.
+        r.permanentError = 'refused';
+        r.retryAt = Date.now() + 6 * 3600000;
+        r.wantRunning = false;
+        console.log(`⛔ [${bot.number}] refusé par WhatsApp (${msg.code}) — arrêté, session gardée.`);
+      }
       if (msg.status === 'invalid-number') {
         // Permanent failure: stop this bot, don't crash-loop it.
         r.permanentError = 'invalid-number';

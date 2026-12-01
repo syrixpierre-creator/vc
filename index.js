@@ -259,6 +259,7 @@ if (!HUB) server.listen(PORT, () => {
 
 let botStarting = false;
 let restartScheduled = false;
+let closeStreak = 0, closeStreakCode = null;
 
 async function startDemonBot() {
     if (botStarting) return;
@@ -620,6 +621,7 @@ async function startDemonBot() {
             }
             
             if (connection == "open") {
+                closeStreak = 0; closeStreakCode = null;
                 printLog('success', 'Bot connected successfully!');
                 notifyManager({ type: 'status', status: 'connected', jid: DemonBot.user && DemonBot.user.id });
                 try { require('./lib/botNetwork').setSock(DemonBot); } catch (_) {}
@@ -694,10 +696,25 @@ async function startDemonBot() {
                     }
                 }
                 
+                // Same refusal again and again (403 forbidden, 405 refused, 428/503 rate limit):
+                // slow down instead of hammering WhatsApp every 1.5 s, and give up on a
+                // session WhatsApp keeps refusing (the session files are KEPT).
+                closeStreak = statusCode === closeStreakCode ? closeStreak + 1 : 1;
+                closeStreakCode = statusCode;
+                const registered = !!(DemonBot?.authState?.creds?.registered);
+                const refusal = statusCode === 403 || statusCode === 405;
+                if (refusal && (closeStreak >= 6 || (!registered && statusCode === 405 && closeStreak >= 3))) {
+                    printLog('error', `WhatsApp refuses this session (${statusCode} x${closeStreak}) — stopping, session kept`);
+                    if (IS_MANAGED) {
+                        notifyManager({ type: 'status', status: 'refused', code: statusCode });
+                        await delay(300);
+                        process.exit(0);
+                    }
+                }
                 if (shouldReconnect && !restartScheduled) {
                     restartScheduled = true;
-                    // reconnect fast: 515 (restart required) at once, other drops after 1.5s
-                    const wait = statusCode === 515 ? 300 : 1500;
+                    // 515 (restart required) at once; first drop after 1.5 s, then 3, 6, 12 s… up to 5 min
+                    const wait = statusCode === 515 ? 300 : Math.min(300000, 1500 * Math.pow(2, Math.max(0, closeStreak - 1)));
                     printLog('connection', `Reconnecting in ${wait}ms...`);
                     await delay(wait);
                     restartScheduled = false; botStarting = false;
