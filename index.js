@@ -297,7 +297,7 @@ async function startDemonBot() {
             // with Browsers.android (PR #2201, GitHub master). Not for WhatsApp Business.
             // WhatsApp Business phones (creds.platform smba/smbi) refuse Android companions:
             // those sessions stay Windows so they never get disconnected.
-            browser: ((process.env.PAIR_BROWSER === 'android' || (state.creds && state.creds.registered && !/^smb/i.test(String(state.creds.platform || ''))))
+            browser: ((process.env.PAIR_BROWSER === 'android' || (process.env.ANDROID_LOGIN !== '0' && state.creds && state.creds.registered && !/^smb/i.test(String(state.creds.platform || ''))))
                 && typeof Browsers.android === 'function')
                 ? Browsers.android('13')
                 : (typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome')),
@@ -685,7 +685,9 @@ async function startDemonBot() {
                 
                 if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
                     try {
-                        rmSync('./session', { recursive: true, force: true });
+                        // keep a copy instead of deleting (diagnosis / possible false 401)
+                        try { require('fs').renameSync('./session', `./session.loggedout-${Date.now()}`); }
+                        catch (_) { rmSync('./session', { recursive: true, force: true }); }
                         printLog('warning', 'Session logged out. Please re-authenticate');
                     } catch (error) {
                         printLog('error', `Error deleting session: ${error.message}`);
