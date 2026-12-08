@@ -71,7 +71,7 @@ module.exports = {
         await sock.sendMessage(chatId, { text: '🔇 This video has no sound — normal sticker sent.' }, { quoted: message });
       } else {
         try {
-          await sendSoundSticker(sock, chatId, webp, fs.readFileSync(audioFile), 320);
+          await sendSoundSticker(sock, chatId, webp, fs.readFileSync(audioFile), 320, MAX_SEC);
         } catch (e) {
           console.log('[stickeraudio] native sound sticker failed:', e && e.message);
           const sent = await sock.sendMessage(chatId, { sticker: webp }, { quoted: message });
