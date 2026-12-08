@@ -6,6 +6,7 @@ const { execFile } = require('child_process');
 const { downloadMediaMessage } = require('@whiskeysockets/baileys');
 const { writeExifVid } = require('../lib/exif');
 const settings = require('../settings');
+const { sendSoundSticker } = require('../lib/soundSticker');
 
 const MAX_SEC = 5;
 
@@ -28,7 +29,7 @@ module.exports = {
   command: 'stickeraudio',
   aliases: [],
   category: 'sticker',
-  description: 'Reply to a video: animated sticker + its sound',
+  description: 'Reply to a video: sticker with sound (tap 🔊 to play)',
   usage: '.stickeraudio (reply to a video)',
 
   async handler(sock, message, args, context = {}) {
@@ -54,18 +55,28 @@ module.exports = {
       fs.writeFileSync(inFile, buffer);
 
       stickerFile = await writeExifVid(buffer, { packname: settings.packname, author: settings.author });
-      const sent = await sock.sendMessage(chatId, { sticker: fs.readFileSync(stickerFile) }, { quoted: message });
+      const webp = fs.readFileSync(stickerFile);
 
       let hasAudio = true;
       try {
-        await ffmpeg(['-y', '-i', inFile, '-t', String(MAX_SEC), '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '64k', audioFile]);
+        const step1 = audioFile + '.1.ogg';
+        await ffmpeg(['-y', '-v', 'error', '-i', inFile, '-vn', '-t', String(MAX_SEC), '-c:a', 'libopus', '-b:a', '64k', step1]);
+        await ffmpeg(['-y', '-v', 'error', '-i', step1, '-ac', '1', '-c:a', 'libopus', '-b:a', '32k', audioFile]);
+        try { fs.unlinkSync(step1); } catch (_) {}
         hasAudio = fs.existsSync(audioFile) && fs.statSync(audioFile).size > 1000;
       } catch (_) { hasAudio = false; }
 
-      if (hasAudio) {
-        await sock.sendMessage(chatId, { audio: fs.readFileSync(audioFile), mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: sent || message });
+      if (!hasAudio) {
+        await sock.sendMessage(chatId, { sticker: webp }, { quoted: message });
+        await sock.sendMessage(chatId, { text: '🔇 This video has no sound — normal sticker sent.' }, { quoted: message });
       } else {
-        await sock.sendMessage(chatId, { text: '🔇 This video has no sound.' }, { quoted: sent || message });
+        try {
+          await sendSoundSticker(sock, chatId, webp, fs.readFileSync(audioFile), 320);
+        } catch (e) {
+          console.log('[stickeraudio] native sound sticker failed:', e && e.message);
+          const sent = await sock.sendMessage(chatId, { sticker: webp }, { quoted: message });
+          await sock.sendMessage(chatId, { audio: fs.readFileSync(audioFile), mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: sent || message });
+        }
       }
       await sock.sendMessage(chatId, { react: { text: '✅', key: message.key } }).catch(() => {});
     } catch (e) {
