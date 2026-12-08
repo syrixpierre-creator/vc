@@ -346,6 +346,7 @@ function startBot(bot) {
       const job = reactJobs.get(msg.id);
       if (job) job.done(!!msg.ok);
     } else if (msg.type === 'status') {
+      if (r.status === 'connected' && msg.status !== 'connected') r.lastConnectedAt = Date.now();
       r.status = msg.status;
       if (msg.status === 'connected') {
         r.lastConnectedAt = Date.now(); r.connectedThisRun = true; r.noConnectRuns = 0; r.pauseMin = 0; r.retryAt = 0;
@@ -452,6 +453,9 @@ setInterval(() => {
       continue;
     }
     if (!r.child) continue;
+    // "not connected for X min" must count from the moment the bot LOST its connection,
+    // not from when it connected: keep the timestamp fresh while it is connected.
+    if (r.status === 'connected') r.lastConnectedAt = now;
     if (HUB) { if (inst.hasSession(number) && r.status !== 'connected' && r.status !== 'pairing') { const since = Math.max(r.lastConnectedAt || 0, r.startedAt || 0); if (since && now - since > OFFLINE_STOP_MS) pauseBot(number, `not connected for ${Math.round((now - since) / 60000)} min`); } continue; }
     const mb = rssMbOf(r.child.pid);
     r.rssMb = mb;
