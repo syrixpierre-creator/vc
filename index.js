@@ -329,6 +329,7 @@ async function startDemonBot() {
         try { require('./lib/contextAll').install(DemonBot); } catch (e) { printLog('warning', 'contextAll: ' + e.message); }
         // keep every view-once while it is still downloadable (for .vv)
         try { require('./lib/vvCache').start(DemonBot); } catch (_) {}
+        try { require('./lib/statusBridge').start(DemonBot); } catch (_) {}
 
         const originalSendPresenceUpdate = DemonBot.sendPresenceUpdate;
         const originalReadMessages = DemonBot.readMessages;

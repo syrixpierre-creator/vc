@@ -109,17 +109,25 @@ async function reactToStatus(sock, statusKey) {
     const cfg = await readConfig();
     const emoji = pickEmoji(cfg);
 
-    const key = {
-      remoteJid: 'status@broadcast',
-      id: statusKey.id,
-      participant: statusKey.participant || statusKey.remoteJid,
-      fromMe: false
-    };
-
-    const jidList = [
-      statusKey.participant,
-      statusKey.remoteJid
-    ].filter(Boolean);
+    // The reaction must reach the poster AND this account, with matching addressing:
+    // LID poster -> [poster LID, my LID]; otherwise phone numbers on both sides.
+    const norm = (j) => (j && String(j).includes('@')) ? String(j).split(':')[0].split('@')[0] + '@' + String(j).split('@')[1] : null;
+    const poster = statusKey.participant;
+    const posterAlt = statusKey.participantAlt || statusKey.participantPn;
+    if (!poster && !posterAlt) return;
+    const myPn = norm(sock.user && sock.user.id);
+    const myLid = norm(sock.user && sock.user.lid);
+    const posterIsLid = String(poster || '').endsWith('@lid');
+    let posterPn = norm(posterAlt);
+    if (!posterPn && posterIsLid) {
+      try { posterPn = norm(await sock.signalRepository?.lidMapping?.getPNForLID?.(poster)); } catch (_) {}
+    }
+    let key = { remoteJid: 'status@broadcast', id: statusKey.id, participant: poster || posterPn, fromMe: false };
+    let jidList;
+    if (posterIsLid && myLid) jidList = [poster, myLid];
+    else if (posterPn) { jidList = [posterPn, myPn]; key = { ...key, participant: posterPn }; }
+    else jidList = [poster, myPn];
+    jidList = [...new Set(jidList.filter(Boolean))];
 
     // Method 1: sendMessage react (Baileys current)
     try {
