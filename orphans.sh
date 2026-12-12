@@ -13,7 +13,7 @@ set -u
 KILL=0; [ "${1:-}" = "--kill" ] && KILL=1
 
 declare -A MGR_PID
-for d in /root/vc /root/vc[0-9]*; do
+for d in /root/vc /root/vc?*; do
   [ -f "$d/manager.js" ] || continue
   m="$(pgrep -f "node $d/manager.js" | head -1)"
   [ -z "$m" ] && m="$(pgrep -f "$d/manager.js" | head -1)"
