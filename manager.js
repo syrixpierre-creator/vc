@@ -346,7 +346,8 @@ function startBot(bot) {
       const job = reactJobs.get(msg.id);
       if (job) job.done(!!msg.ok);
     } else if (msg.type === 'status') {
-      if (r.status === 'connected' && msg.status !== 'connected') r.lastConnectedAt = Date.now();
+      if (r.status === 'connected' && msg.status !== 'connected') { r.lastConnectedAt = Date.now(); r.connectedSince = 0; }
+      if (msg.status === 'connected' && r.status !== 'connected') r.connectedSince = Date.now();
       r.status = msg.status;
       if (msg.status === 'connected') {
         r.lastConnectedAt = Date.now(); r.connectedThisRun = true; r.noConnectRuns = 0; r.pauseMin = 0; r.retryAt = 0;
@@ -613,6 +614,7 @@ function botView(b) {
     pid: r.child ? r.child.pid : null, ramMb: r.child ? rssMb(r.child.pid) : null,
     uptime: r.child && r.startedAt ? Date.now() - r.startedAt : 0,
     restarts: r.restarts, hasSession: inst.hasSession(b.number),
+    connectedSince: r.status === 'connected' ? (r.connectedSince || 0) : 0,
   };
 }
 
