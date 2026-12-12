@@ -32,6 +32,12 @@ module.exports = {
       }
       return;
     }
-    return run(META, sock, message, args, context);
+    // not a saved sticker: explain (the old restored .react only answered "not available")
+    const chatId = context.chatId || message.key.remoteJid;
+    const saved = sr.list();
+    return sock.sendMessage(chatId, { text:
+      (name ? `❌ No reaction sticker named *${name}*.\n\n` : '') +
+      '*🎭 Sticker reactions*\n\n1️⃣ Reply to a *sticker* with *.addrstik name*\n2️⃣ Reply to any message with *.react name* or *.react name 5*\n\n' +
+      (saved.length ? 'Saved: ' + saved.join(', ') : 'No sticker saved yet.') }, { quoted: message });
   }
 };
