@@ -7,6 +7,7 @@
  *   /delpair 55xxxx      remove a bot (only the Telegram user who paired it, or a TG admin)
  *   /runtime 55xxxx      status + connected time of one bot
  *   /alive               days online, active sessions
+ *   /donate              donation in Telegram Stars (50/100/500/1000/2500/custom)
  *   /chatid              (in a group) shows the group id for TG_GROUP_ID
  *
  * Before /pair the user must follow the channel and join the group.
@@ -117,6 +118,7 @@ async function cmdMenu(chat, from) {
     '/delpair <code>55xxxxxxxxx</code> — remove your bot\n' +
     '/runtime <code>55xxxxxxxxx</code> — bot runtime\n' +
     '/alive — bot status\n' +
+    '/donate — support the bot ❤️\n' +
     '/menu — this menu\n\n' +
     `Hi ${esc(from.first_name || '')} 👋`;
   const reply_markup = { inline_keyboard: [[{ text: '📢 Channel', url: CHANNEL_LINK }, { text: '👥 Group', url: GROUP_LINK }]] };
@@ -219,7 +221,44 @@ async function cmdAlive(chat) {
     `<b>Version:</b> ${esc(VERSION)}`);
 }
 
+// ── donations in Telegram Stars (XTR): no payment provider needed ──
+const DONATE_AMOUNTS = [50, 100, 500, 1000, 2500];
+const awaitingAmount = new Set();
+let BOT_USERNAME = '';
+async function cmdDonate(chat) {
+  const rows = [
+    DONATE_AMOUNTS.slice(0, 3).map((a) => ({ text: `⭐ ${a}`, callback_data: 'don:' + a })),
+    [...DONATE_AMOUNTS.slice(3).map((a) => ({ text: `⭐ ${a}`, callback_data: 'don:' + a })), { text: '✏️ …', callback_data: 'don:custom' }],
+  ];
+  if (BOT_USERNAME) rows.push([{ text: '↗️ Share the bot', url: `https://t.me/share/url?url=${encodeURIComponent('https://t.me/' + BOT_USERNAME)}&text=${encodeURIComponent('QUEEN AKUMA — free WhatsApp bot')}` }]);
+  return sendText(chat, '❤️ <b>Thank you for supporting the bot!</b>\n\nChoose how much you want to give:', { reply_markup: { inline_keyboard: rows } });
+}
+function sendInvoice(chat, amount) {
+  return tg('sendInvoice', {
+    chat_id: chat,
+    title: 'Support QUEEN AKUMA',
+    description: `Donation of ${amount} ⭐ to INCONNU BOY SENSEI — keeps the free bot online.`,
+    payload: `donate:${amount}:${Date.now()}`,
+    provider_token: '',
+    currency: 'XTR',
+    prices: [{ label: 'Donation', amount }],
+  });
+}
+
 async function onMessage(msg) {
+  const uidMsg = String((msg.from || {}).id || '');
+  if (msg.successful_payment) {
+    const p = msg.successful_payment;
+    console.log(`[tg] donation ${p.total_amount} ⭐ from ${uidMsg}`);
+    awaitingAmount.delete(uidMsg);
+    return sendText(msg.chat.id, `🎉 <b>Thank you!</b> You donated ${p.total_amount} ⭐ — it really helps keep QUEEN AKUMA free. ❤️`);
+  }
+  if (awaitingAmount.has(uidMsg) && /^\d{1,6}$/.test(String(msg.text || '').trim())) {
+    awaitingAmount.delete(uidMsg);
+    const amount = parseInt(msg.text.trim(), 10);
+    if (amount < 1 || amount > 10000) return sendText(msg.chat.id, '❌ Choose between 1 and 10000 ⭐.');
+    return sendInvoice(msg.chat.id, amount);
+  }
   const text = String(msg.text || '').trim();
   if (!text.startsWith('/')) return;
   const [rawCmd, ...rest] = text.split(/\s+/);
@@ -232,10 +271,22 @@ async function onMessage(msg) {
   if (cmd === 'delpair') return cmdDelpair(chat, from, arg);
   if (cmd === 'runtime') return cmdRuntime(chat, arg);
   if (cmd === 'alive') return cmdAlive(chat);
+  if (cmd === 'donate') return cmdDonate(chat);
   if (cmd === 'chatid') return sendText(chat, `🆔 Chat id: <code>${chat}</code>`);
 }
 
 async function onCallback(q) {
+  if (String(q.data || '').startsWith('don:')) {
+    const v = q.data.slice(4);
+    const chat = q.message ? q.message.chat.id : q.from.id;
+    if (v === 'custom') {
+      awaitingAmount.add(String(q.from.id));
+      await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
+      return sendText(chat, '✏️ Send the number of ⭐ you want to give (1 – 10000).');
+    }
+    await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
+    return sendInvoice(chat, parseInt(v, 10));
+  }
   if (q.data === 'joined') {
     const [ch, gr] = await Promise.all([isIn(CHANNEL, q.from.id), isIn(GROUP_ID, q.from.id)]);
     await tg('answerCallbackQuery', { callback_query_id: q.id, text: ch && gr ? '✅ Thanks! Now send /pair 55xxxx' : '❌ Not yet: follow the channel and join the group.', show_alert: !(ch && gr) }).catch(() => {});
@@ -245,6 +296,7 @@ async function onCallback(q) {
 (async function loop() {
   let offset = 0;
   const me = await tg('getMe', {}).catch((e) => { console.error('[tg] bad token?', e.message); process.exit(1); });
+  BOT_USERNAME = me.username;
   console.log(`[tg] @${me.username} running — channel ${CHANNEL}, group ${GROUP_ID || '(TG_GROUP_ID not set)'}`);
   await tg('setMyCommands', { commands: [
     { command: 'menu', description: 'Menu' },
@@ -252,14 +304,16 @@ async function onCallback(q) {
     { command: 'delpair', description: 'Remove your bot' },
     { command: 'runtime', description: 'Runtime of a bot' },
     { command: 'alive', description: 'Bot status' },
+    { command: 'donate', description: 'Support the bot' },
   ] }).catch(() => {});
   for (;;) {
     try {
-      const ups = await tg('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] });
+      const ups = await tg('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query', 'pre_checkout_query'] });
       for (const u of ups) {
         offset = u.update_id + 1;
         if (u.message) onMessage(u.message).catch((e) => console.log('[tg]', e.message));
         if (u.callback_query) onCallback(u.callback_query).catch(() => {});
+        if (u.pre_checkout_query) tg('answerPreCheckoutQuery', { pre_checkout_query_id: u.pre_checkout_query.id, ok: true }).catch((e) => console.log('[tg] checkout:', e.message));
       }
     } catch (e) {
       console.log('[tg] polling:', e.message);
