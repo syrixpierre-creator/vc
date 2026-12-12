@@ -17,6 +17,21 @@ module.exports = {
   description: "Restored: react",
   usage: ".react",
   async handler(sock, message, args, context = {}) {
+    // .react <saved sticker> [count]: react with a sticker (WhatsApp sticker reactions)
+    const sr = require('../lib/stickerReact');
+    const name = (args || [])[0];
+    if (name && sr.has(name)) {
+      const chatId = context.chatId || message.key.remoteJid;
+      const ci = message.message?.extendedTextMessage?.contextInfo;
+      if (!ci?.stanzaId) return sock.sendMessage(chatId, { text: '📌 Reply to a message with *.react ' + name + ' 5*' }, { quoted: message });
+      const fromMe = (ci.participant || '').split('@')[0].split(':')[0] === String(sock.user?.id || '').split('@')[0].split(':')[0];
+      try {
+        await sr.sendStickerReaction(sock, chatId, { remoteJid: chatId, id: ci.stanzaId, participant: ci.participant, fromMe }, name, (args || [])[1]);
+      } catch (e) {
+        return sock.sendMessage(chatId, { text: '❌ Sticker reaction failed: ' + (e.message || e) }, { quoted: message });
+      }
+      return;
+    }
     return run(META, sock, message, args, context);
   }
 };
