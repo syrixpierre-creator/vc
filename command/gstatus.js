@@ -1,172 +1,58 @@
-/*****************************************************************************
- * QUEEN AKUMA — .gstatus
- * ONLY current group ke members ko group-status (status ring)
- * Personal status / dusre contacts pe nahi
- *
- * Method: status@broadcast + statusJidList = is group ke participants only
- * + isGroupStatus: true + groupJid link
- *****************************************************************************/
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
-const settings = require('../settings');
+'use strict';
+const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { sendGroupStatus } = require('../lib/groupStatus');
 
-const STATUS_JID = 'status@broadcast';
-
-const normalize = (value) =>
-  String(value || '')
-    .toLowerCase()
-    .replace(/:\d+(?=@|$)/, '')
-    .replace(/@(lid|s\.whatsapp\.net|c\.us|g\.us)$/, '')
-    .replace(/\D/g, '');
-
-async function downloadMedia(message, type) {
-  const stream = await downloadContentFromMessage(message, type);
-  const chunks = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  return Buffer.concat(chunks);
-}
-
-function quotedMessage(m) {
-  return (
-    m.quoted?.message ||
-    m.message?.extendedTextMessage?.contextInfo?.quotedMessage ||
-    m.message?.imageMessage?.contextInfo?.quotedMessage ||
-    m.message?.videoMessage?.contextInfo?.quotedMessage ||
-    null
-  );
-}
-
-function quotedText(message) {
-  return (
-    message?.conversation ||
-    message?.extendedTextMessage?.text ||
-    message?.imageMessage?.caption ||
-    message?.videoMessage?.caption ||
-    message?.documentMessage?.caption ||
-    ''
-  );
-}
-
-async function isAllowed(sock, m, from) {
-  const sender = m.key.participant || m.participant || m.key.remoteJid;
-  if (m.key.fromMe || normalize(sender) === normalize(settings.ownerNumber)) return true;
-  if (!from.endsWith('@g.us') || typeof sock.groupMetadata !== 'function') return false;
-  try {
-    const metadata = await sock.groupMetadata(from);
-    return (metadata?.participants || []).some(
-      (p) =>
-        (p.admin === 'admin' || p.admin === 'superadmin') &&
-        [p.id, p.lid, p.jid, p.phoneNumber].some((id) => normalize(id) === normalize(sender))
-    );
-  } catch (_) {
-    return false;
+function unwrap(m) {
+  let cur = m;
+  for (let i = 0; i < 6 && cur; i++) {
+    const inner = cur.ephemeralMessage?.message || cur.viewOnceMessageV2?.message || cur.viewOnceMessage?.message || cur.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    cur = inner;
   }
-}
-
-/** Build audience ONLY from this group — unique phone/lid jids */
-function buildAudience(metadata) {
-  const out = [];
-  const seen = new Set();
-  for (const p of metadata?.participants || []) {
-    for (const id of [p.id, p.lid, p.jid, p.phoneNumber]) {
-      if (!id || typeof id !== 'string') continue;
-      // keep proper jids only
-      if (!id.includes('@')) continue;
-      if (id.endsWith('@g.us') || id.endsWith('@broadcast')) continue;
-      const key = id.split(':')[0];
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(id.includes(':') ? id.split(':')[0] + (id.includes('@lid') ? '@lid' : '@s.whatsapp.net') : id);
-    }
-  }
-  return out;
-}
-
-async function gstatusHandler(sock, m, args = []) {
-  const from = m.key.remoteJid;
-  const reply = (text) => sock.sendMessage(from, { text: String(text) }, { quoted: m });
-
-  // MUST be inside a group — usi group ka status
-  if (!from.endsWith('@g.us')) {
-    return reply('❌ *This command only works in groups.*');
-  }
-
-  if (!(await isAllowed(sock, m, from))) {
-    return reply('🚫 *Only group admins can post to group status.*');
-  }
-
-  const quoted = quotedMessage(m);
-  const text = args.join(' ').trim() || quotedText(quoted);
-
-  let content;
-  try {
-    if (quoted?.imageMessage) {
-      content = {
-        image: await downloadMedia(quoted.imageMessage, 'image'),
-        caption: text || undefined
-      };
-    } else if (quoted?.videoMessage) {
-      content = {
-        video: await downloadMedia(quoted.videoMessage, 'video'),
-        caption: text || undefined,
-        mimetype: quoted.videoMessage.mimetype || 'video/mp4'
-      };
-    } else if (quoted?.audioMessage) {
-      content = {
-        audio: await downloadMedia(quoted.audioMessage, 'audio'),
-        mimetype: quoted.audioMessage.mimetype || 'audio/mp4',
-        ptt: false
-      };
-    } else if (quoted?.documentMessage) {
-      content = {
-        document: await downloadMedia(quoted.documentMessage, 'document'),
-        mimetype: quoted.documentMessage.mimetype,
-        fileName: quoted.documentMessage.fileName || 'status-document'
-      };
-    } else if (text) {
-      content = { text };
-    } else {
-      return reply('📌 *Usage:* .gstatus <text> or reply to an image/video/audio');
-    }
-
-    const metadata = await sock.groupMetadata(from);
-    const groupName = metadata?.subject || 'Group';
-    const audience = buildAudience(metadata);
-
-    if (!audience.length) {
-      return reply('❌ *No group members found.*');
-    }
-
-    // Mark as GROUP status linked to THIS group only
-    content.contextInfo = {
-      ...(content.contextInfo || {}),
-      isGroupStatus: true,
-      // help clients bind status to this group
-      forwardingScore: 0,
-      isForwarded: false,
-      externalAdReply: undefined
-    };
-
-    // Primary: status broadcast with ONLY this group's members
-    await sock.sendMessage(STATUS_JID, content, {
-      statusJidList: audience,
-      // some WA builds honor backgroundColor etc — optional
-    });
-
-    return reply('✅ *Group status posted*');
-  } catch (error) {
-    console.error('[GSTATUS ERROR]', error);
-    return reply(`❌ *Failed to post group status*\nError: ${error.message}`);
-  }
+  return cur || {};
 }
 
 module.exports = {
   command: 'gstatus',
-  aliases: ['gs', 'gpstatus', 'groupstatus', 'gstatut', 'poststatus'],
+  aliases: [],
   category: 'group',
-  description: 'Post status for THIS group members only (not personal story)',
-  usage: '.gstatus (reply media in group)',
-  groupOnly: true,
-  async handler(sock, message, args) {
-    return gstatusHandler(sock, message, args);
-  }
+  description: 'Post a status inside this group (text, or reply to a photo/video/audio)',
+  usage: '.gstatus <text> | reply to a photo/video/audio with .gstatus [caption]',
+  ownerOnly: true,
+
+  async handler(sock, message, args, context = {}) {
+    const chatId = context.chatId || message.key.remoteJid;
+    const say = (text) => sock.sendMessage(chatId, { text }, { quoted: message });
+    if (!String(chatId).endsWith('@g.us')) return say('❌ Use this command inside a group.');
+    const text = (args || []).join(' ').trim();
+    const root = unwrap(message.message);
+    const ci = root.extendedTextMessage?.contextInfo || root.imageMessage?.contextInfo || root.videoMessage?.contextInfo;
+    const q = unwrap(ci?.quotedMessage);
+    const own = root.imageMessage ? { kind: 'image', node: root.imageMessage, key: message.key }
+      : root.videoMessage ? { kind: 'video', node: root.videoMessage, key: message.key } : null;
+    const quoted = q.imageMessage ? { kind: 'image', node: q.imageMessage }
+      : q.videoMessage ? { kind: 'video', node: q.videoMessage }
+      : q.audioMessage ? { kind: 'audio', node: q.audioMessage } : null;
+    const media = own || quoted;
+
+    if (!media && !text) {
+      return say('📢 *Group status*\n\n• *.gstatus Hello everyone* — text status\n• Reply to a photo/video/audio with *.gstatus caption*\n\nOnly the members of this group see it.');
+    }
+    await sock.sendMessage(chatId, { react: { text: '⏳', key: message.key } }).catch(() => {});
+    try {
+      if (media) {
+        const key = media.key || { remoteJid: chatId, id: ci.stanzaId, participant: ci.participant };
+        const buffer = await downloadMediaMessage({ key, message: { [media.kind + 'Message']: media.node } }, 'buffer', {}, { reuploadRequest: sock.updateMediaMessage });
+        const caption = text || (own ? '' : (media.node.caption || ''));
+        await sendGroupStatus(sock, chatId, { [media.kind]: buffer, caption, mimetype: media.node.mimetype });
+      } else {
+        const q2 = q.conversation || q.extendedTextMessage?.text;
+        await sendGroupStatus(sock, chatId, { text: text || q2 });
+      }
+      await sock.sendMessage(chatId, { react: { text: '✅', key: message.key } }).catch(() => {});
+    } catch (e) {
+      await sock.sendMessage(chatId, { react: { text: '❌', key: message.key } }).catch(() => {});
+      return say('❌ Group status failed: ' + (e.message || e));
+    }
+  },
 };
