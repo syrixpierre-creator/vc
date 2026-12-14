@@ -253,7 +253,69 @@ function rssMbOf(pid) {
 // loaded; it looks like a child process to the rest of this file (send / kill /
 // 'message' / 'exit' / stdout), so pairing, stats, channelreact… work unchanged.
 const HUB = process.env.HUB_MODE === '1';
-if (HUB) { try { require('./lib/botContext').install(); } catch (e) { console.error('hub install:', e.message); } }
+// Hub workers: the bots are spread over several worker processes (hubWorker.js), one per
+// CPU core minus one by default, so they share memory AND use every core (a single hub
+// process can only use one core: 300 bots there would all be slow).
+// HUB_WORKERS=0 -> old single-process hub inside this manager.
+const HUB_WORKERS = HUB ? Math.max(0, parseInt(process.env.HUB_WORKERS ?? String(Math.max(1, require('os').cpus().length - 1)), 10) || 0) : 0;
+const HUB_WORKER_HEAP_MB = parseInt(process.env.HUB_WORKER_HEAP_MB || '6144', 10) || 6144;
+if (HUB && !HUB_WORKERS) { try { require('./lib/botContext').install(); } catch (e) { console.error('hub install:', e.message); } }
+
+const workers = []; // { id, proc, bots: Map(number -> fakeChild), alive }
+function spawnWorker(id) {
+  const proc = spawn(process.execPath, [`--max-old-space-size=${HUB_WORKER_HEAP_MB}`, 'hubWorker.js'], {
+    cwd: __dirname, env: { ...process.env, HUB_MODE: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  const w = { id, proc, bots: new Map(), alive: true };
+  workers[id] = w;
+  const out = (buf) => { if (process.env.MANAGER_VERBOSE === '1') process.stdout.write(`[worker ${id}] ${buf}`); };
+  proc.stdout.on('data', out);
+  proc.stderr.on('data', (buf) => console.error(`[worker ${id}] ${String(buf).trim().slice(0, 500)}`));
+  proc.on('message', (m) => {
+    if (!m || typeof m !== 'object') return;
+    const fake = m.n ? w.bots.get(m.n) : null;
+    if (m.t === 'msg' && fake) fake.emit('message', m.msg);
+    else if (m.t === 'log' && fake) fake.stdout.emit('data', m.lines.join('\n') + '\n');
+    else if (m.t === 'exit' && fake) { w.bots.delete(m.n); fake.exited = true; fake.emit('exit', m.code, null); }
+  });
+  proc.on('exit', (code, sig) => {
+    w.alive = false;
+    console.log(`⚠️ hub worker ${id} stopped (${code ?? sig}) — its ${w.bots.size} bot(s) restart on another worker`);
+    for (const [, fake] of w.bots) { if (!fake.exited) { fake.exited = true; fake.emit('exit', 1, null); } }
+    w.bots.clear();
+    if (!stoppingAll) setTimeout(() => spawnWorker(id), 2000);
+  });
+  return w;
+}
+let stoppingAll = false;
+function pickWorker() {
+  if (!workers.length) for (let i = 0; i < HUB_WORKERS; i++) spawnWorker(i);
+  let best = null;
+  for (const w of workers) if (w && w.alive && (!best || w.bots.size < best.bots.size)) best = w;
+  return best;
+}
+function workerSpawn(bot, dir) {
+  const { EventEmitter } = require('events');
+  const w = pickWorker();
+  const fake = new EventEmitter();
+  fake.pid = w ? w.proc.pid : 0;
+  fake.worker = w ? w.id : -1;
+  fake.stdout = new EventEmitter();
+  fake.stderr = new EventEmitter();
+  fake.send = (msg) => { try { if (w && w.alive) w.proc.send({ t: 'deliver', n: bot.number, msg }); } catch (_) {} return true; };
+  fake.kill = (sig) => {
+    try { if (w && w.alive) w.proc.send({ t: 'kill', n: bot.number, sig }); } catch (_) {}
+    // a bot that does not stop within 6 s is forgotten by the manager (its worker cleans up)
+    if (sig === 'SIGKILL') setTimeout(() => { if (!fake.exited) { fake.exited = true; if (w) w.bots.delete(bot.number); fake.emit('exit', 137, 'SIGKILL'); } }, 6000);
+    return true;
+  };
+  if (!w) { setImmediate(() => { fake.exited = true; fake.emit('exit', 1, null); }); return fake; }
+  w.bots.set(bot.number, fake);
+  const env = childEnv(bot);
+  env.HUB_MODE = '1';
+  w.proc.send({ t: 'start', n: bot.number, dir, env });
+  return fake;
+}
 function hubSpawn(bot, dir) {
   const { EventEmitter } = require('events');
   const bc = require('./lib/botContext');
@@ -308,7 +370,9 @@ function startBot(bot) {
   }
   const dir = inst.instanceDir(bot.number);
   let child;
-  if (HUB) {
+  if (HUB && HUB_WORKERS) {
+    child = workerSpawn(bot, dir);
+  } else if (HUB) {
     child = hubSpawn(bot, dir);
   } else {
     const args = ['--preserve-symlinks', '--preserve-symlinks-main', ...BOT_NODE_ARGS, ...(bot.nodeArgs || []), 'index.js'];
@@ -983,10 +1047,14 @@ async function main() {
   // after 1 s, and a last synchronous SIGKILL on exit). Bots also exit by
   // themselves if this manager dies (IPC 'disconnect' in index.js).
   let stopping = false;
-  const killAll = (sig) => { for (const [, x] of runtime) if (x.child) { try { x.child.kill(sig); } catch (_) {} } };
+  const killAll = (sig) => {
+    for (const [, x] of runtime) if (x.child) { try { x.child.kill(sig); } catch (_) {} }
+    for (const w of workers) if (w && w.alive) { try { w.proc.kill(sig); } catch (_) {} }
+  };
   const shutdown = () => {
     if (stopping) return;
     stopping = true;
+    stoppingAll = true;
     console.log('Stopping all bots...');
     fs.unwatchFile(BOTS_FILE);
     for (const [, x] of runtime) { x.wantRunning = false; clearTimeout(x.timer); }
