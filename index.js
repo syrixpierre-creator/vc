@@ -306,9 +306,13 @@ async function startDemonBot() {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
             },
-            markOnlineOnConnect: !isGhostActive,
+            // lighter bots (300+ sessions on one server):
+            // - no "online" presence broadcast at each (re)connect (ONLINE_ON_CONNECT=1 to restore)
+            // - never download/decompress WhatsApp's chat history (the bot does not use it)
+            markOnlineOnConnect: process.env.ONLINE_ON_CONNECT === '1' ? !isGhostActive : false,
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
+            shouldSyncHistoryMessage: () => false,
             getMessage: async (key) => {
                 let jid = jidNormalizedUser(key.remoteJid);
                 let msg = await store.loadMessage(jid, key.id);
