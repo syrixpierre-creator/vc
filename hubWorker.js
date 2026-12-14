@@ -10,11 +10,15 @@
  */
 process.env.HUB_MODE = '1';
 const path = require('path');
+// the REAL channel to the manager, taken before botContext reroutes process.send for bots
+const realSend = process.send.bind(process);
+const realSetTimeout = setTimeout;
 const bc = require('./lib/botContext');
 bc.install();
 
 const bots = new Map(); // number -> ctx
-const send = (m) => { try { if (process.connected) process.send(m); } catch (_) {} };
+// always run outside any bot context (inside one, process.send / timers belong to the bot)
+const send = (m) => bc.als.exit(() => { try { if (process.connected) realSend(m); } catch (_) {} });
 
 // bot logs are batched (hundreds of lines/s across bots must not flood the IPC channel)
 const pending = new Map();
@@ -32,7 +36,7 @@ function start({ n, dir, env }) {
   ctx.ipc.on('to-manager', (msg) => send({ t: 'msg', n, msg }));
   ctx.ipc.once('exit', (code) => {
     bots.delete(n);
-    setTimeout(() => { for (const [k, lines] of pending) if (k === n) { send({ t: 'log', n, lines }); pending.delete(k); } send({ t: 'exit', n, code }); }, 50);
+    bc.als.exit(() => realSetTimeout(() => { for (const [k, lines] of pending) if (k === n) { send({ t: 'log', n, lines }); pending.delete(k); } send({ t: 'exit', n, code }); }, 50));
   });
   setImmediate(() => {
     bc.run(ctx, () => {
