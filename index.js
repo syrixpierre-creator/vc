@@ -325,6 +325,8 @@ async function startDemonBot() {
             connectTimeoutMs: 60000,
             keepAliveIntervalMs: 10000,
         });
+        // .lang: command replies go out in the language chosen by the owner (English by default)
+        try { require('./lib/i18n').attach(DemonBot); } catch (_) {}
         // hub mode: remember this socket so stopping the bot closes it
         try { const _c = require('./lib/botContext').current(); if (_c) _c.sockets.add(DemonBot); } catch (_) {}
         // one cached groupMetadata for the whole bot (admin checks, anti-link, logs…)

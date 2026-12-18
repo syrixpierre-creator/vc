@@ -19,6 +19,10 @@ function uptimeStr() {
   return `${h}h ${m}m ${s}s`;
 }
 
+function langLabel() {
+  try { const i = require('../lib/i18n'); return i.keep(i.langName()); } catch (_) { return 'English'; }
+}
+
 function buildMenu(prefix, senderNum, total) {
   const used = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
   const tot = Math.round(os.totalmem() / 1024 / 1024);
@@ -39,6 +43,7 @@ function buildMenu(prefix, senderNum, total) {
 │ ✧ Bot Name : ${settings.botName}
 │ ✧ User : @${senderNum}
 │ ✧ Uptime : ${uptimeStr()}
+│ ✧ Lang : ${langLabel()}
 │ ✧ Memory : ${used}MB / ${tot}MB
 │ ✧ Commands : ${total}
 │ ✧ Dev : ${settings.botOwner}

@@ -17,3 +17,6 @@ youtube-cookies.txt
 lib/.cmdindex.json
 lib/.cmdindex.json.*
 manager.pid
+
+# .lang translation cache (built on the VPS)
+data/i18n/
