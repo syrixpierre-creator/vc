@@ -6,6 +6,15 @@
 const i18n = require('../lib/i18n');
 
 const ORDER = ['en', 'fr', 'es', 'ht', 'si', 'hi'];
+// confirmation written by hand (machine translation turns "bot" into "robot")
+const DONE = {
+  en: '✅ Bot language: *English*\nAll the replies of the bot are now in English.',
+  fr: '✅ Langue du bot : *Français*\nToutes les réponses du bot sont maintenant en français.',
+  es: '✅ Idioma del bot: *Español*\nTodas las respuestas del bot ahora están en español.',
+  ht: '✅ Lang bot la: *Kreyòl ayisyen*\nTout repons bot la kounye a an kreyòl.',
+  si: '✅ බොට් භාෂාව: *සිංහල*\nබොට්ගේ සියලුම පිළිතුරු දැන් සිංහලෙන්.',
+  hi: '✅ बॉट की भाषा: *हिन्दी*\nबॉट के सभी जवाब अब हिन्दी में हैं।',
+};
 
 module.exports = {
   command: 'lang',
@@ -34,7 +43,6 @@ module.exports = {
 
     i18n.setLang(code);
     try { await sock.sendMessage(chatId, { react: { text: '✅', key: message.key } }); } catch (_) {}
-    const done = `✅ Bot language: *${i18n.keep(i18n.langName(code))}*\nAll the replies of the bot are now in this language.`;
-    return send(await i18n.t(done, code));
+    return send(DONE[code] || DONE.en);
   },
 };

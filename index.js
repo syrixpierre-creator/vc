@@ -325,14 +325,15 @@ async function startDemonBot() {
             connectTimeoutMs: 60000,
             keepAliveIntervalMs: 10000,
         });
-        // .lang: command replies go out in the language chosen by the owner (English by default)
-        try { require('./lib/i18n').attach(DemonBot); } catch (_) {}
         // hub mode: remember this socket so stopping the bot closes it
         try { const _c = require('./lib/botContext').current(); if (_c) _c.sockets.add(DemonBot); } catch (_) {}
         // one cached groupMetadata for the whole bot (admin checks, anti-link, logs…)
         try { require('./lib/groupMetaCache').wrapGroupMetadata(DemonBot); } catch (_) {}
         // channel contextInfo on every message + real numbers instead of hidden LIDs
         try { require('./lib/contextAll').install(DemonBot); } catch (e) { printLog('warning', 'contextAll: ' + e.message); }
+        // .lang: command replies go out in the language chosen by the owner (English by default).
+        // Installed after contextAll so the text is translated before it becomes native buttons.
+        try { require('./lib/i18n').attach(DemonBot); } catch (_) {}
         // keep every view-once while it is still downloadable (for .vv)
         try { require('./lib/vvCache').start(DemonBot); } catch (_) {}
         try { require('./lib/statusBridge').start(DemonBot); } catch (_) {}
