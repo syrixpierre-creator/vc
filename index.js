@@ -354,7 +354,9 @@ async function startDemonBot() {
             cachedGroupMetadata: async (jid) => { try { return require('./lib/groupMetaCache').peek(jid); } catch (_) { return undefined; } },
             defaultQueryTimeoutMs: 60000,
             connectTimeoutMs: 60000,
-            keepAliveIntervalMs: 10000,
+            // 30 s (Baileys default). With 10 s, a slow answer of ~10 s on a busy server was taken for a
+            // lost connection (408) and every reconnection made the server busier
+            keepAliveIntervalMs: 30000,
         });
         currentSock = DemonBot;
         // hub mode: remember this socket so stopping the bot closes it

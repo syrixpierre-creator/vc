@@ -35,6 +35,17 @@ const tests = {
       assert.equal(fs.readFileSync('./session/creds.json', 'utf8'), '');
     });
   },
+  async 'group keys: read back at once, written on stop, own keys always written'() {
+    await inBot(B, async () => {
+      const auth = require('./lib/authState'), { state } = await auth.useSafeAuthState('./session');
+      state.creds.me = { id: '999:1@s.whatsapp.net' };
+      const other = '1@g.us::555::0', own = '1@g.us::999::1', disk = (k) => JSON.parse(fs.readFileSync(`./session/sender-key-${k.replace(/:/g, '-')}.json`, 'utf8'));
+      for (const v of [1, 2, 3]) await state.keys.set({ 'sender-key': { [other]: { v }, [own]: { v } } });
+      assert.equal((await state.keys.get('sender-key', [other]))[other].v, 3);
+      assert.equal(disk(own).v, 3);
+      await auth.flush(); assert.equal(disk(other).v, 3);
+    });
+  },
   async 'files, env, cwd and programs are those of the bot'() {
     await inBot(B, async () => {
       assert.equal(process.env.WHO, 'B'); assert.equal(process.cwd(), B.dir);
