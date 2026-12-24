@@ -1,6 +1,7 @@
 'use strict';
 /** Hub mode safety checks (no WhatsApp connection, nothing touched outside a temp folder): node test-hub.js */
 process.env.HUB_MODE = '1';
+process.env.TG_BOT_TOKEN = 'server-secret'; // must stay invisible to the bots
 const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const { createRequire } = require('module');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'akuma-hub-'));
@@ -48,7 +49,9 @@ const tests = {
   },
   async 'files, env, cwd and programs are those of the bot'() {
     await inBot(B, async () => {
-      assert.equal(process.env.WHO, 'B'); assert.equal(process.cwd(), B.dir);
+      assert.equal(process.env.WHO, 'B');
+      assert.equal(process.env.TG_BOT_TOKEN, undefined); assert.ok(!('TG_BOT_TOKEN' in process.env) && !Object.keys(process.env).includes('TG_BOT_TOKEN'));
+      assert.equal(require('child_process').execSync('echo "[$TG_BOT_TOKEN]"').toString().trim(), '[]'); assert.equal(process.cwd(), B.dir);
       fs.writeFileSync(path.join(__dirname, 'temp/x.txt'), 'b');
       assert.equal(fs.readFileSync(path.join(B.dir, 'temp/x.txt'), 'utf8'), 'b');
       const cp = require('child_process'), { promisify } = require('util');

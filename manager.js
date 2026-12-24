@@ -273,8 +273,10 @@ const workers = new Map(); // id -> { id, proc, bots: Map(number -> fakeChild), 
 let workerSeq = 0;
 function spawnWorker() {
   const id = ++workerSeq;
+  const env = { ...process.env, HUB_MODE: '1' };
+  for (const k of PER_BOT_VARS) delete env[k]; // tokens and passwords of the server stay in the manager
   const proc = spawn(process.execPath, [`--max-old-space-size=${HUB_WORKER_HEAP_MB}`, 'hubWorker.js'], {
-    cwd: __dirname, env: { ...process.env, HUB_MODE: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    cwd: __dirname, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   const w = { id, proc, bots: new Map(), alive: true, hbAt: Date.now(), startedAt: Date.now(), rss: 0, lag: 0, p99: 0, overRam: 0 };
   workers.set(id, w);
