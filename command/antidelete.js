@@ -98,11 +98,10 @@ function statusText() {
 
 function trimStore() {
   if (messageStore.size <= MAX_STORE) return;
-  const keys = [...messageStore.keys()];
-  for (let i = 0; i < keys.length - MAX_STORE; i++) {
-    const old = messageStore.get(keys[i]);
-    if (old?.mediaPath) try { fs.unlinkSync(old.mediaPath); } catch (_) {}
-    messageStore.delete(keys[i]);
+  for (const [id, old] of messageStore) {
+    if (messageStore.size <= MAX_STORE) break;
+    if (old?.mediaPath) fs.unlink(old.mediaPath, () => {});
+    messageStore.delete(id);
   }
 }
 
@@ -118,7 +117,7 @@ function saveStoreToDisk() {
       mediaType: o.mediaType, mediaPath: o.mediaPath, fromMe: o.fromMe,
       pushName: o.pushName, sentAt: o.sentAt, time: o.time
     }));
-    fs.writeFileSync(STORE_PATH, JSON.stringify(arr));
+    fs.writeFile(STORE_PATH, JSON.stringify(arr), () => {});
   } catch (_) {}
 }
 function scheduleStoreSave() {
@@ -129,7 +128,7 @@ function scheduleStoreSave() {
     if (!storeDirty) return;
     storeDirty = false;
     saveStoreToDisk();
-  }, 5000);
+  }, 60000); // was 5 s: up to 1000 messages rewritten every 5 s by every bot
   if (storeSaveTimer.unref) storeSaveTimer.unref();
 }
 function loadStoreFromDisk() {

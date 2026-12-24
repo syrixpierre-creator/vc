@@ -55,6 +55,7 @@ const PER_BOT_VARS = [
   'GITHUB_TOKEN', 'GITHUB_REPO', 'GITHUB_BRANCH',
   'OWNER_NUMBER', 'OWNER_NAME', 'OWNERS', 'OWNER_LID', 'BOT_NAME',
   'ADMIN_PASSWORD', 'PUBLIC_PAIRING', 'MAX_BOTS', 'BOT_PORT_BASE', 'BOT_NODE_ARGS', 'BOT_MAX_RAM_MB', 'PEERS', 'PEER_KEY', 'MIN_FREE_MB', 'BOT_MAX_HEAP_MB', 'BOT_MAX_RSS_MB', 'OFFLINE_STOP_MIN', 'CHREACT_COOLDOWN_MIN',
+  'HUB_BOTS_PER_WORKER', 'HUB_ONLY', 'HUB_PERCENT', 'HUB_WORKERS', 'HUB_WORKER_HEAP_MB', 'HUB_WORKER_RSS_MB',
 ];
 
 // ───────────────────────── bots.json ─────────────────────────
@@ -248,31 +249,41 @@ function rssMbOf(pid) {
   try { const m = fs.readFileSync(`/proc/${pid}/status`, 'utf8').match(/VmRSS:\s+(\d+)/); return m ? Math.round(parseInt(m[1], 10) / 1024) : 0; } catch (_) { return 0; }
 }
 
-// ───────────── HUB MODE: all bots inside this process (like INCONNU XD) ─────────────
-// HUB_MODE=1 in .env. Each bot = a "context" (lib/botContext.js) in which index.js is
-// loaded; it looks like a child process to the rest of this file (send / kill /
-// 'message' / 'exit' / stdout), so pairing, stats, channelreact… work unchanged.
+// ───────────── HUB MODE: several bots per process ─────────────
+// HUB_MODE=1: bots run in worker processes (hubWorker.js), HUB_BOTS_PER_WORKER (default 8) in
+// each, instead of one process per bot. To the rest of this file such a bot looks like a child
+// process (send / kill / 'message' / 'exit' / stdout). Same folders and sessions in both modes:
+// going from one to the other changes no file.
+//   HUB_ONLY=number1,number2  only these bots use the hub (test), the others keep their process
+//   HUB_PERCENT=10            only this % of the bots (always the same ones)
+// A bot that cannot stay connected in the hub goes back to its own process by itself.
 const HUB = process.env.HUB_MODE === '1';
-// Hub workers: the bots are spread over several worker processes (hubWorker.js), one per
-// CPU core minus one by default, so they share memory AND use every core (a single hub
-// process can only use one core: 300 bots there would all be slow).
-// HUB_WORKERS=0 -> old single-process hub inside this manager.
-const HUB_WORKERS = HUB ? Math.max(0, parseInt(process.env.HUB_WORKERS ?? String(Math.max(1, require('os').cpus().length - 1)), 10) || 0) : 0;
-const HUB_WORKER_HEAP_MB = parseInt(process.env.HUB_WORKER_HEAP_MB || '6144', 10) || 6144;
-if (HUB && !HUB_WORKERS) { try { require('./lib/botContext').install(); } catch (e) { console.error('hub install:', e.message); } }
-
-const workers = []; // { id, proc, bots: Map(number -> fakeChild), alive }
-function spawnWorker(id) {
+const HUB_BOTS_PER_WORKER = Math.max(1, parseInt(process.env.HUB_BOTS_PER_WORKER || '8', 10) || 8);
+const HUB_WORKER_HEAP_MB = Math.min(2048, parseInt(process.env.HUB_WORKER_HEAP_MB || '1024', 10) || 1024);
+const HUB_WORKER_RSS_MB = parseInt(process.env.HUB_WORKER_RSS_MB || '1500', 10) || 1500;
+const HUB_ONLY = new Set(String(process.env.HUB_ONLY || '').split(',').map((x) => x.replace(/\D/g, '')).filter(Boolean));
+const HUB_PERCENT = Math.min(100, Math.max(0, parseFloat(process.env.HUB_PERCENT || '100')));
+function useHub(number) {
+  if (!HUB || rt(number).ownProcess) return false;
+  if (HUB_ONLY.size) return HUB_ONLY.has(number);
+  return crypto.createHash('md5').update(number).digest().readUInt16BE(0) % 100 < HUB_PERCENT;
+}
+let stoppingAll = false;
+const workers = new Map(); // id -> { id, proc, bots: Map(number -> fakeChild), alive }
+let workerSeq = 0;
+function spawnWorker() {
+  const id = ++workerSeq;
   const proc = spawn(process.execPath, [`--max-old-space-size=${HUB_WORKER_HEAP_MB}`, 'hubWorker.js'], {
     cwd: __dirname, env: { ...process.env, HUB_MODE: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
-  const w = { id, proc, bots: new Map(), alive: true };
-  workers[id] = w;
-  const out = (buf) => { if (process.env.MANAGER_VERBOSE === '1') process.stdout.write(`[worker ${id}] ${buf}`); };
-  proc.stdout.on('data', out);
+  const w = { id, proc, bots: new Map(), alive: true, hbAt: Date.now(), startedAt: Date.now(), rss: 0, lag: 0, p99: 0, overRam: 0 };
+  workers.set(id, w);
+  proc.stdout.on('data', (buf) => { if (process.env.MANAGER_VERBOSE === '1') process.stdout.write(`[worker ${id}] ${buf}`); });
   proc.stderr.on('data', (buf) => console.error(`[worker ${id}] ${String(buf).trim().slice(0, 500)}`));
+  proc.on('error', (e) => console.error(`[worker ${id}] ${e.message}`));
   proc.on('message', (m) => {
     if (!m || typeof m !== 'object') return;
+    if (m.t === 'hb') { w.hbAt = Date.now(); w.rss = m.rss; w.lag = m.lag; w.p99 = m.p99; return; }
     const fake = m.n ? w.bots.get(m.n) : null;
     if (m.t === 'msg' && fake) fake.emit('message', m.msg);
     else if (m.t === 'log' && fake) fake.stdout.emit('data', m.lines.join('\n') + '\n');
@@ -280,75 +291,83 @@ function spawnWorker(id) {
   });
   proc.on('exit', (code, sig) => {
     w.alive = false;
-    console.log(`⚠️ hub worker ${id} stopped (${code ?? sig}) — its ${w.bots.size} bot(s) restart on another worker`);
-    for (const [, fake] of w.bots) { if (!fake.exited) { fake.exited = true; fake.emit('exit', 1, null); } }
+    workers.delete(id);
+    if (!stoppingAll) console.log(`⚠️ hub worker ${id} stopped (${code ?? sig}) — its ${w.bots.size} bot(s) restart`);
+    const lost = [...w.bots.values()];
     w.bots.clear();
-    if (!stoppingAll) setTimeout(() => spawnWorker(id), 2000);
+    for (const fake of lost) if (!fake.exited) { fake.exited = true; fake.emit('exit', 1, null); }
   });
   return w;
 }
-let stoppingAll = false;
 function pickWorker() {
-  if (!workers.length) for (let i = 0; i < HUB_WORKERS; i++) spawnWorker(i);
   let best = null;
-  for (const w of workers) if (w && w.alive && (!best || w.bots.size < best.bots.size)) best = w;
-  return best;
+  for (const w of workers.values()) if (w.alive && !w.leaving && w.bots.size < HUB_BOTS_PER_WORKER && (!best || w.bots.size < best.bots.size)) best = w;
+  return best || spawnWorker();
 }
 function workerSpawn(bot, dir) {
   const { EventEmitter } = require('events');
   const w = pickWorker();
   const fake = new EventEmitter();
-  fake.pid = w ? w.proc.pid : 0;
-  fake.worker = w ? w.id : -1;
+  fake.hub = w;
+  fake.pid = w.proc.pid;
   fake.stdout = new EventEmitter();
   fake.stderr = new EventEmitter();
-  fake.send = (msg) => { try { if (w && w.alive) w.proc.send({ t: 'deliver', n: bot.number, msg }); } catch (_) {} return true; };
+  fake.send = (msg) => { try { if (w.alive) w.proc.send({ t: 'deliver', n: bot.number, msg }); } catch (_) {} return true; };
   fake.kill = (sig) => {
-    try { if (w && w.alive) w.proc.send({ t: 'kill', n: bot.number, sig }); } catch (_) {}
-    // a bot that does not stop within 6 s is forgotten by the manager (its worker cleans up)
-    if (sig === 'SIGKILL') setTimeout(() => { if (!fake.exited) { fake.exited = true; if (w) w.bots.delete(bot.number); fake.emit('exit', 137, 'SIGKILL'); } }, 6000);
+    try { if (w.alive) w.proc.send({ t: 'kill', n: bot.number, sig }); } catch (_) {}
+    // no answer: this bot may still be connected in there, so its worker is restarted
+    // (never the same number twice at WhatsApp)
+    if (sig === 'SIGKILL') setTimeout(() => { if (!fake.exited && w.alive) { try { w.proc.kill('SIGKILL'); } catch (_) {} } }, 6000);
     return true;
   };
-  if (!w) { setImmediate(() => { fake.exited = true; fake.emit('exit', 1, null); }); return fake; }
   w.bots.set(bot.number, fake);
-  const env = childEnv(bot);
-  env.HUB_MODE = '1';
-  w.proc.send({ t: 'start', n: bot.number, dir, env });
+  w.proc.send({ t: 'start', n: bot.number, dir, env: { ...childEnv(bot), HUB_MODE: '1' } }, (e) => { if (e) console.error(`[worker ${w.id}] start ${bot.number}: ${e.message}`); });
   return fake;
 }
-function hubSpawn(bot, dir) {
-  const { EventEmitter } = require('events');
-  const bc = require('./lib/botContext');
-  const env = childEnv(bot);
-  env.HUB_MODE = '1';
-  const ctx = bc.createContext({ number: bot.number, dir, env });
-  const child = new EventEmitter();
-  child.pid = process.pid;
-  child.hub = ctx;
-  child.stdout = new EventEmitter();
-  child.stderr = new EventEmitter();
-  child.send = (msg) => { try { ctx.deliver(msg); } catch (_) {} return true; };
-  child.kill = (sig) => { try { ctx.stop(sig === 'SIGKILL' ? 137 : 0); } catch (_) {} return true; };
-  ctx.log = (line) => child.stdout.emit('data', line + '\n');
-  ctx.ipc.on('to-manager', (msg) => setImmediate(() => child.emit('message', msg)));
-  ctx.ipc.once('exit', (code) => setImmediate(() => child.emit('exit', code, null)));
-  setImmediate(() => {
-    bc.run(ctx, () => {
-      const idx = path.join(__dirname, 'index.js');
-      delete require.cache[idx];
-      try { require(idx); }
-      catch (e) { if (!e || !e.sessionExit) { ctx.log('[hub] start failed: ' + (e && (e.stack || e.message))); ctx.stop(1); } }
-      finally { delete require.cache[idx]; }
-    });
-  });
-  return child;
+// Worker watchdog: frozen for 90 s, or too much memory -> restart (its bots reconnect).
+setInterval(() => {
+  for (const w of workers.values()) {
+    if (!w.alive || w.leaving) continue;
+    if (Date.now() - w.hbAt > 90000) {
+      console.log(`⛔ hub worker ${w.id} frozen — restart`);
+      w.leaving = true;
+      try { w.proc.kill('SIGKILL'); } catch (_) {}
+      continue;
+    }
+    w.overRam = w.rss > HUB_WORKER_RSS_MB ? w.overRam + 1 : 0;
+    if (w.overRam >= 3) {
+      console.log(`⚠️ hub worker ${w.id}: ${w.rss} MB > ${HUB_WORKER_RSS_MB} MB — restart`);
+      w.leaving = true;
+      try { w.proc.kill('SIGTERM'); } catch (_) {}
+      setTimeout(() => { if (w.alive) try { w.proc.kill('SIGKILL'); } catch (_) {} }, 5000);
+    }
+    if (!w.bots.size && Date.now() - w.startedAt > 60000) { w.leaving = true; try { w.proc.kill('SIGTERM'); } catch (_) {} } // empty
+  }
+}, 30000).unref();
+
+// Connection losses, to compare the modes: { t, hub, code } of the last 10 minutes
+const drops = [];
+function noteDrop(hub, code) { const now = Date.now(); drops.push({ t: now, hub, code }); while (drops.length && now - drops[0].t > 600000) drops.shift(); }
+function hubReport() {
+  const now = Date.now();
+  const recent = drops.filter((d) => now - d.t <= 600000);
+  const side = (hub) => {
+    const all = [...runtime.values()].filter((r) => r.child && !!r.child.hub === hub);
+    const d = recent.filter((x) => x.hub === hub);
+    return { running: all.length, connected: all.filter((r) => r.status === 'connected').length, drops_10min: d.length, drops_408_10min: d.filter((x) => x.code === 408).length };
+  };
+  return {
+    ok: true, hub_mode: HUB, bots_per_worker: HUB_BOTS_PER_WORKER, hub: side(true), own_process: side(false),
+    back_to_own_process: [...runtime.values()].filter((r) => r.ownProcess).length,
+    workers: [...workers.values()].map((w) => ({ id: w.id, bots: w.bots.size, rss_mb: w.rss, max_freeze_ms: w.lag, p99_ms: w.p99 })),
+  };
 }
 
 function startBot(bot) {
   const r = rt(bot.number);
   // Never twice the same number: a process already runs in this bot's folder
   // (left over by an old manager) -> do not start another one.
-  if (!r.child && !HUB) {
+  if (!r.child) {
     const already = procsOfInstance(bot.number);
     if (already.length) {
       r.status = 'duplicate';
@@ -370,13 +389,12 @@ function startBot(bot) {
   }
   const dir = inst.instanceDir(bot.number);
   let child;
-  if (HUB && HUB_WORKERS) {
+  const hub = useHub(bot.number);
+  if (hub) {
     child = workerSpawn(bot, dir);
-  } else if (HUB) {
-    child = hubSpawn(bot, dir);
   } else {
     const args = ['--preserve-symlinks', '--preserve-symlinks-main', ...BOT_NODE_ARGS, ...(bot.nodeArgs || []), 'index.js'];
-    child = spawn(process.execPath, args, { cwd: dir, env: childEnv(bot), stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    child = spawn(process.execPath, args, { cwd: dir, env: { ...childEnv(bot), HUB_MODE: '0' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   }
   r.child = child;
   r.status = inst.hasSession(bot.number) ? 'starting' : 'pairing';
@@ -410,6 +428,7 @@ function startBot(bot) {
       const job = reactJobs.get(msg.id);
       if (job) job.done(!!msg.ok);
     } else if (msg.type === 'status') {
+      if (msg.code && msg.status === 'reconnecting') noteDrop(hub, msg.code);
       if (r.status === 'connected' && msg.status !== 'connected') { r.lastConnectedAt = Date.now(); r.connectedSince = 0; }
       if (msg.status === 'connected' && r.status !== 'connected') r.connectedSince = Date.now();
       r.status = msg.status;
@@ -452,6 +471,7 @@ function startBot(bot) {
       if (r.noConnectRuns >= 3) {
         r.noConnectRuns = 0;
         r.wantRunning = true;
+        if (hub && !r.ownProcess) { r.ownProcess = true; pushLog(bot.number, '[manager] never connected in the hub — next start in its own process'); }
         const waitMin = Math.min(120, r.pauseMin ? r.pauseMin * 2 : 10);
         r.pauseMin = waitMin; r.retryAt = Date.now() + waitMin * 60000; r.status = 'paused';
         pushLog(bot.number, `[manager] 3 starts without connecting — paused, retry in ${waitMin} min`);
@@ -492,6 +512,8 @@ function pauseBot(number, reason) {
   const waitMin = Math.min(120, r.pauseMin ? r.pauseMin * 2 : 10);
   r.pauseMin = waitMin;
   r.retryAt = Date.now() + waitMin * 60000;
+  // not connected in the hub: next try in its own process (as before the hub)
+  if (r.child && r.child.hub) r.ownProcess = true;
   pushLog(number, `[manager] ${reason} — paused, retry in ${waitMin} min`);
   console.log(`⏸️ [${number}] ${reason} — retry in ${waitMin} min`);
   return stopBot(number).then(() => { r.status = 'paused'; });
@@ -521,7 +543,7 @@ setInterval(() => {
     // "not connected for X min" must count from the moment the bot LOST its connection,
     // not from when it connected: keep the timestamp fresh while it is connected.
     if (r.status === 'connected') r.lastConnectedAt = now;
-    if (HUB) { if (inst.hasSession(number) && r.status !== 'connected' && r.status !== 'pairing') { const since = Math.max(r.lastConnectedAt || 0, r.startedAt || 0); if (since && now - since > OFFLINE_STOP_MS) pauseBot(number, `not connected for ${Math.round((now - since) / 60000)} min`); } continue; }
+    if (r.child.hub) { if (inst.hasSession(number) && r.status !== 'connected' && r.status !== 'pairing') { const since = Math.max(r.lastConnectedAt || 0, r.startedAt || 0); if (since && now - since > OFFLINE_STOP_MS) pauseBot(number, `not connected for ${Math.round((now - since) / 60000)} min`); } continue; }
     const mb = rssMbOf(r.child.pid);
     r.rssMb = mb;
     r.overRam = mb > BOT_MAX_RSS_MB ? (r.overRam || 0) + 1 : 0;
@@ -675,7 +697,7 @@ function botView(b) {
   return {
     number: b.number, owner: b.owner, enabled: b.enabled, port: b.port, label: b.label || '',
     status: r.status, code: r.code, codeAt: r.codeAt, jid: r.jid,
-    pid: r.child ? r.child.pid : null, ramMb: r.child ? rssMb(r.child.pid) : null,
+    pid: r.child ? r.child.pid : null, ramMb: r.child ? (r.child.hub ? Math.round(r.child.hub.rss / Math.max(1, r.child.hub.bots.size)) : rssMb(r.child.pid)) : null,
     uptime: r.child && r.startedAt ? Date.now() - r.startedAt : 0,
     restarts: r.restarts, hasSession: inst.hasSession(b.number),
     connectedSince: r.status === 'connected' ? (r.connectedSince || 0) : 0,
@@ -884,10 +906,11 @@ async function handle(req, res) {
   if (p === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('User-agent: *\nAllow: /\n'); }
   if (p === '/health') return send(res, 200, { ok: true, uptime: Math.round(process.uptime()) });
   // Memory diagnostic, only from the VPS itself: curl -s localhost:5000/health/mem
-  if (p === '/health/mem') {
+  // Hub check: curl -s localhost:5000/health/hub (connected bots, 408 drops, freezes per worker)
+  if (p === '/health/mem' || p === '/health/hub') {
     const ra = String(req.socket.remoteAddress || '');
     if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra) || req.headers['x-forwarded-for']) return send(res, 403, { ok: false });
-    return send(res, 200, await memReport());
+    return send(res, 200, p === '/health/hub' ? hubReport() : await memReport());
   }
   if (PUBLIC_PAIRING && (p === '/' || p === '/pair') && req.method === 'GET') return sendStatic(res, 'pair.html', 'text/html; charset=utf-8', 60);
   if (p === '/bot.jpg' && req.method === 'GET') return sendStatic(res, 'bot.jpg', 'image/jpeg', 86400 * 7);
@@ -1049,7 +1072,7 @@ async function main() {
   let stopping = false;
   const killAll = (sig) => {
     for (const [, x] of runtime) if (x.child) { try { x.child.kill(sig); } catch (_) {} }
-    for (const w of workers) if (w && w.alive) { try { w.proc.kill(sig); } catch (_) {} }
+    for (const w of workers.values()) if (w.alive) { try { w.proc.kill(sig); } catch (_) {} }
   };
   const shutdown = () => {
     if (stopping) return;

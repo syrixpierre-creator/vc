@@ -87,8 +87,7 @@ module.exports = {
       const g = getGroup(data, chatId);
       g[sender] = (g[sender] || 0) + 1;
       // save occasionally to reduce writes
-      if (g[sender] % 5 === 0) db.save(NAME);
-      else db.save(NAME); // for simplicity always save (small)
+      db.saveLater(NAME); // grouped: at most one write every 30 s
     } catch (e) {}
   }
 };

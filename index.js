@@ -19,7 +19,6 @@ const { imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('./lib/
 const { smsg, isUrl, generateMessageTag, getBuffer, getSizeMedia, sleep, reSize } = require('./lib/myfunc');
 const {
     default: makeWASocket,
-    useMultiFileAuthState,
     DisconnectReason,
     fetchLatestBaileysVersion,
     generateForwardMessageContent,
@@ -47,6 +46,7 @@ const botVars = require('./lib/botVars');
 const { startTelegramBot } = require('./lib/telegramBot');
 try { require('./lib/botProfile'); } catch (_) {}
 const SaveCreds = require('./lib/session');
+const authState = require('./lib/authState');
 const { app, server, PORT } = require('./lib/server');
 
 // MULTI-SESSION: quand le bot tourne sous manager.js (DEMON_MANAGED=1), chaque
@@ -149,7 +149,8 @@ process.on('SIGTERM', () => {
     printLog('warning', 'SIGTERM received (host is stopping the bot). Shutting down gracefully...');
     try { if (rl && !rl.closed) rl.close(); } catch {}
     try { store.writeToFile(); } catch {}
-    process.exit(0);
+    // let the session files being written finish (the manager waits ~1 s)
+    authState.flush().finally(() => process.exit(0));
 });
 
 function ensureSessionDirectory() {
@@ -202,6 +203,7 @@ function hasValidSession() {
 
 async function initializeSession() {
     ensureSessionDirectory();
+    if (authState.restoreCredsIfDamaged(path.join(__dirname, 'session'))) printLog('warning', 'creds.json was damaged: restored from creds.json.bak');
     
     const txt = global.SESSION_ID || process.env.SESSION_ID;
 
@@ -261,19 +263,49 @@ let botStarting = false;
 let restartScheduled = false;
 let closeStreak = 0, closeStreakCode = null;
 
+// Everything the previous connection left behind. Before, each reconnection kept the old
+// socket, its caches and its timer in memory for ever.
+let currentSock = null, onlineTimer = null, currentKeyCache = null;
+const msgRetryCounterCache = new NodeCache({ stdTTL: 3600, useClones: false });
+const quietLogger = pino({ level: 'silent' });
+function dropOldSocket() {
+    clearInterval(onlineTimer); onlineTimer = null;
+    const old = currentSock; currentSock = null;
+    if (currentKeyCache) { currentKeyCache.close(); currentKeyCache = null; }
+    if (!old) return;
+    try { require('./lib/groupMetaCache').forget(old); } catch (_) {}
+    try { const _c = require('./lib/botContext').current(); if (_c) _c.sockets.delete(old); } catch (_) {}
+    // creds.update stays: a last session save must never be lost
+    for (const ev of ['connection.update', 'messages.upsert', 'messages.update', 'messages.reaction', 'contacts.update', 'contacts.upsert', 'chats.update', 'chats.upsert', 'chats.delete', 'groups.update', 'group-participants.update', 'call'])
+        { try { old.ev.removeAllListeners(ev); } catch (_) {} }
+    try { old.ws.close(); } catch (_) {}
+}
+
+// WhatsApp version: asked once per 6 h, not at every reconnection of every bot
+// (once per process: shared by all the bots of a hub worker)
+async function getWaVersion() {
+    const { shared } = require('./lib/botContext');
+    if (shared.wa && Date.now() - shared.wa.at < 6 * 3600000) return shared.wa.version;
+    const v = await Promise.race([fetchLatestBaileysVersion(), delay(15000).then(() => { throw new Error('timeout'); })]);
+    if (v.version && v.isLatest) shared.wa = { version: v.version, at: Date.now() };
+    return v.version;
+}
+
 async function startDemonBot() {
     if (botStarting) return;
     botStarting = true;
     try {
         let version;
-        try { const v = await fetchLatestBaileysVersion(); version = v.version; }
+        dropOldSocket();
+        try { version = await getWaVersion(); }
         catch (e) { printLog('warning', 'Latest WA version fetch failed; using Baileys default.'); }
         
         ensureSessionDirectory();
         await delay(1000);
         
-        const { state, saveCreds } = await useMultiFileAuthState(`./session`);
-        const msgRetryCounterCache = new NodeCache();
+        const { state, saveCreds } = await authState.useSafeAuthState(path.join(__dirname, 'session'));
+        const keyCache = new NodeCache({ stdTTL: 5 * 60, useClones: false });
+        currentKeyCache = keyCache;
 
         const hasRegisteredCreds = state.creds && state.creds.registered !== undefined;
         printLog('info', `Credentials loaded. Registered: ${state.creds?.registered || false}`);
@@ -287,7 +319,7 @@ async function startDemonBot() {
 
         const DemonBot = makeWASocket({
             version,
-            logger: pino({ level: 'silent' }),
+            logger: quietLogger,
             printQRInTerminal: !pairingCode,
             // Same as ES TEAMS (where .vv works): pair as Windows/Firefox, then once
             // linked connect as an ANDROID device — WhatsApp only delivers view-once
@@ -304,7 +336,7 @@ async function startDemonBot() {
                 : (typeof Browsers.windows === 'function' ? Browsers.windows('Firefox') : Browsers.macOS('Chrome')),
             auth: {
                 creds: state.creds,
-                keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
+                keys: makeCacheableSignalKeyStore(state.keys, quietLogger, keyCache),
             },
             // lighter bots (300+ sessions on one server):
             // - no "online" presence broadcast at each (re)connect (ONLINE_ON_CONNECT=1 to restore)
@@ -325,6 +357,7 @@ async function startDemonBot() {
             connectTimeoutMs: 60000,
             keepAliveIntervalMs: 10000,
         });
+        currentSock = DemonBot;
         // hub mode: remember this socket so stopping the bot closes it
         try { const _c = require('./lib/botContext').current(); if (_c) _c.sockets.add(DemonBot); } catch (_) {}
         // one cached groupMetadata for the whole bot (admin checks, anti-link, logs…)
@@ -420,7 +453,8 @@ async function startDemonBot() {
         require('./lib/groupMetaCache').wrapGroupMetadata(DemonBot);
         store.bind(DemonBot.ev);
         // ALWAYS_ONLINE from .setvar
-        setInterval(async () => {
+        clearInterval(onlineTimer);
+        onlineTimer = setInterval(async () => {
             try {
                 if (botVars.isTrue('ALWAYS_ONLINE')) {
                     await DemonBot.sendPresenceUpdate('available');
