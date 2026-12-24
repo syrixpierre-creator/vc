@@ -29,6 +29,7 @@ cd ~/vc && git fetch origin claude/quirky-tesla-9pnjqr && git show FETCH_HEAD:ak
 | `bash ~/akuma.sh essai num1,num2` | hub pour ces bots seulement |
 | `bash ~/akuma.sh hub 10` | hub pour 10 % des bots, puis 30, puis 100 (0 = éteint) |
 | `bash ~/akuma.sh etat` | bots actifs, RAM, charge avant / maintenant, contrôle des sessions |
+| `bash ~/akuma.sh menage` | montre ce que gardent les numéros déconnectés ; `menage go` retire les liens et fichiers temporaires (déconnectés depuis 7 jours), garde réglages et sessions |
 | `bash ~/akuma.sh retour` | **urgence** : ancienne version, hub éteint |
 
 Le retour garde les sessions actuelles : remettre d'anciennes clés Signal casserait le chiffrement.

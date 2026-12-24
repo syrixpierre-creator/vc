@@ -4,6 +4,7 @@
 #   bash ~/akuma.sh essai num1,num2     hub pour ces bots seulement
 #   bash ~/akuma.sh hub 10              hub pour 10 % des bots (30, 100... ; 0 = éteint)
 #   bash ~/akuma.sh etat                résultats, avant / maintenant
+#   bash ~/akuma.sh menage              montre ce que gardent les numéros déconnectés (menage go : allège)
 #   bash ~/akuma.sh retour              URGENCE : ancienne version, hub éteint
 # Ne supprime aucune session et aucun réglage. Garder ce fichier hors de ~/vc : il doit
 # rester disponible quelle que soit la version installée.
@@ -74,14 +75,17 @@ JS
 backup() {
   B="$SAVE/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$B" || die "Impossible de créer $B"; chmod 700 "$SAVE" "$B"
   say "Copie de secours dans $B"
-  { find instances -mindepth 2 -type f -size -2048k \( -path '*/session/creds.json' -o -path '*/data/*' -o -name '.env' -o -name 'baileys_store.db*' -o -path '*/store-plugins/*' -o -path '*/command/*' \) 2>/dev/null
+  # seulement les bots qui ont une session : la mise à jour ne touche pas aux autres dossiers
+  { linked | while read -r n; do ls "instances/$n/session/creds.json"
+      find "instances/$n/data" "instances/$n"/baileys_store.db* "instances/$n/.env" "instances/$n/command" "instances/$n/store-plugins" -type f -size -2048k 2>/dev/null; done
     find data -type f -size -2048k; ls .env bots.json 2>/dev/null; } > "$B/liste"
   local need free_; need=$(tr '\n' '\0' < "$B/liste" | du -cm --files0-from=- 2>/dev/null | tail -1 | cut -f1); free_=$(df -Pm "$SAVE" | awk 'NR==2{print $4}')
   [ "${free_:-0}" -gt $(( ${need:-0} + 1000 )) ] || die "Pas assez de place : $free_ Mo libres, il faut ${need} Mo + 1 Go. Rien n'a été changé."
   tar czf "$B/reglages.tar.gz" -T "$B/liste" 2>/dev/null; [ $? -le 1 ] && tar tzf "$B/reglages.tar.gz" >/dev/null || die "La copie a échoué. Rien n'a été changé."
   copy_creds "$B"; echo "✅ $(du -sh "$B" | cut -f1)"
 }
-copy_creds() { find instances -mindepth 3 -maxdepth 3 -path '*/session/creds.json' -type f -print0 2>/dev/null | xargs -0 -r cp --parents -p -t "$1"; }
+linked() { local f; for f in instances/*/session/creds.json; do [ -f "$f" ] && { f=${f#instances/}; echo "${f%%/*}"; }; done; }
+copy_creds() { linked | sed 's|.*|instances/&/session/creds.json|' | tr '\n' '\0' | xargs -0 -r cp --parents -p -t "$1"; }
 
 maj() {
   say "Téléchargement (les bots tournent encore)"
@@ -149,19 +153,62 @@ etat() {
   check_sessions
 }
 
+# Dossiers des numéros déconnectés. Sans « go » : montre seulement. Avec « go » : retire ce que le
+# bot recrée tout seul en se reconnectant (liens vers le code, fichiers temporaires, bot.log).
+# Gardés : réglages (data/), base du bot, plugins ajoutés, .env, et toute session.
+menage() { node - "$DIR/instances" "$1" <<'JS'
+const fs = require('fs'), path = require('path'); const [, , root, go] = process.argv; const DAY = 86400000, MIN = 7;
+const ls = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch (_) { return []; } };
+const mt = (f) => { try { return fs.lstatSync(f).mtimeMs; } catch (_) { return 0; } };
+const used = (d) => { let k = 0; for (const e of ls(d)) { const p = path.join(d, e.name); if (e.isDirectory()) k += used(p); else try { k += fs.lstatSync(p).blocks * 512; } catch (_) {} } try { k += fs.lstatSync(d).blocks * 512; } catch (_) {} return k; };
+const running = new Set(); for (const p of ls('/proc')) if (/^\d+$/.test(p.name)) try { const c = fs.readlinkSync(`/proc/${p.name}/cwd`); if (c.startsWith(root + '/')) running.add(c.slice(root.length + 1).split('/')[0]); } catch (_) {}
+let linked = 0, off = 0, recent = 0, old30 = 0, links = 0, tmp = 0, data = 0, sess = 0, done = 0; const mb = (x) => Math.round(x / 1048576) + ' Mo';
+for (const e of ls(root)) {
+  if (!e.isDirectory() || !/^\d{10,15}$/.test(e.name)) continue;
+  const d = path.join(root, e.name), S = path.join(d, 'session');
+  if (['creds.json', 'creds.json.bak'].some((f) => fs.existsSync(path.join(S, f))) || running.has(e.name)) { linked++; continue; }
+  off++; const top = ls(d);
+  const last = Math.max(mt(path.join(d, 'bot.log')), mt(S), mt(path.join(d, 'data')), ...ls(path.join(d, 'data')).map((x) => mt(path.join(d, 'data', x.name))), ...top.filter((x) => x.name.startsWith('session.')).map((x) => mt(path.join(d, x.name))));
+  const age = (Date.now() - last) / DAY; if (age > 30) old30++;
+  const kill = [];
+  for (const x of top) {
+    const p = path.join(d, x.name);
+    if (x.isSymbolicLink()) kill.push(p);
+    else if (['command', 'store-plugins', 'assets'].includes(x.name)) for (const y of ls(p)) { if (y.isSymbolicLink()) kill.push(path.join(p, y.name)); }
+    else if (x.name === 'temp' || x.name === 'tmp') { tmp += used(p); if (go === 'go' && age >= MIN) for (const y of ls(p)) fs.rmSync(path.join(p, y.name), { recursive: true, force: true }); }
+    else if (x.name === 'bot.log') { tmp += used(p) || fs.lstatSync(p).size; kill.push(p); }
+    else if (x.name === 'data' || x.name.startsWith('baileys_store')) data += x.isDirectory() ? used(p) : fs.lstatSync(p).size;
+    else if (x.name.startsWith('session')) sess += used(p);
+  }
+  links += kill.length;
+  if (age < MIN) { recent++; continue; }
+  if (go === 'go') {
+    for (const p of kill) fs.unlinkSync(p);
+    for (const x of ['command', 'store-plugins', 'assets']) try { fs.rmdirSync(path.join(d, x)); } catch (_) {} // seulement s'il est vide
+    done++;
+  }
+}
+console.log(`Bots avec une session (jamais touchés) : ${linked}\nNuméros déconnectés : ${off} (dont ${old30} depuis plus de 30 jours, ${recent} depuis moins de ${MIN} jours, pas touchés)`);
+console.log(`Chez les déconnectés : ${links} petits fichiers et liens inutiles, ${mb(tmp)} de temporaire, ${mb(data)} de réglages et bases, ${mb(sess)} d'anciennes sessions`);
+console.log(go === 'go' ? `✅ ${done} dossiers allégés. Réglages et sessions gardés.` : 'Rien n\'a été supprimé. Pour alléger : bash ~/akuma.sh menage go');
+JS
+  df -hP "$DIR" | awk 'NR==2{print "Disque : " $3 " utilisés, " $4 " libres (" $5 ")"}'; df -iP "$DIR" | awk 'NR==2{print "Nombre de fichiers : " $3 " sur " $2 " possibles (" $5 ")"}'
+}
+
 main() {
   cd "$DIR" 2>/dev/null || die "Dossier $DIR introuvable."
   [ -f manager.js ] && [ -d .git ] || die "$DIR n'est pas le dossier du bot."
   command -v pm2 >/dev/null || die "pm2 introuvable."
   mkdir -p "$SAVE" && chmod 700 "$SAVE"
-  case "$1" in maj|retour|essai|hub) exec 9>"$SAVE/.verrou"; flock -n 9 || die "Une autre commande akuma.sh est en cours.";; esac
+  case "$1" in maj|retour|essai|hub|menage) exec 9>"$SAVE/.verrou"; flock -n 9 || die "Une autre commande akuma.sh est en cours.";; esac
   case "$1" in
     maj) maj ;;
     retour) retour ;;
     etat) etat ;;
+    menage) menage "$2" ;;
     essai) [ -n "$2" ] || die "Exemple : bash ~/akuma.sh essai 2250700000001,2250700000002"; hub 100 "$2" ;;
     hub) [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le 100 ] || die "Exemple : bash ~/akuma.sh hub 10"; hub "$2" "" ;;
-    *) echo "Commandes : maj | essai num1,num2 | hub 10 | etat | retour" ;;
+    *) echo "Commandes : maj | essai num1,num2 | hub 10 | etat | menage | retour" ;;
   esac
 }
 main "$@"; exit

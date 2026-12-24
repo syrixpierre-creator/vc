@@ -657,28 +657,30 @@ async function restartBot(number) {
 /** Fait correspondre les process lancés avec bots.json. */
 async function reconcile() {
   const bots = loadBots();
-  const wanted = new Set(bots.filter((b) => b.enabled).map((b) => b.number));
   // Start only bots that are linked (have a session). A number that never finished
   // pairing is not started again: it would just sit there using CPU/RAM.
   // Starts are spread out (one every 1.5 s) so a restart does not freeze the server.
   let delayMs = 0;
   // Recovery: a linked bot (session on disk) that was switched off automatically
   // (old watchdog) is switched back on. Only bots stopped by the admin stay off.
+  // bots.json is written once at the end, not once per number (thousands of unlinked numbers
+  // blocked the manager for a minute).
+  let changed = false;
   for (const b of bots) {
-    if (!b.enabled && b.disabledBy !== 'admin' && inst.hasSession(b.number) && !rt(b.number).child) {
-      updateBotConfig(b.number, { enabled: true });
-      b.enabled = true;
-    }
+    if (!b.enabled && b.disabledBy !== 'admin' && inst.hasSession(b.number) && !rt(b.number).child) { b.enabled = true; changed = true; }
   }
+  // after the recovery above: computed before it, a bot switched back on was stopped at once
+  const wanted = new Set(bots.filter((b) => b.enabled).map((b) => b.number));
   for (const b of bots) {
     if (!b.enabled) continue;
     const r = rt(b.number);
     if (r.child || r.timer && r.wantRunning) continue;
-    if (!inst.hasSession(b.number)) { updateBotConfig(b.number, { enabled: false }); r.status = 'expired'; continue; }
+    if (!inst.hasSession(b.number)) { b.enabled = false; changed = true; r.status = 'expired'; continue; }
     r.wantRunning = true;
     r.timer = setTimeout(() => { const fresh = loadBots().find((x) => x.number === b.number); if (fresh && fresh.enabled) startBot(fresh); }, delayMs);
     delayMs += 1500;
   }
+  if (changed) saveBots(bots);
   for (const [number, r] of runtime) {
     if (!wanted.has(number) && (r.child || r.wantRunning)) await stopBot(number);
     if (!bots.find((b) => b.number === number) && !r.child) runtime.delete(number);
