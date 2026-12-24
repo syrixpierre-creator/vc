@@ -4,6 +4,7 @@
 #   bash ~/akuma.sh essai num1,num2     hub pour ces bots seulement
 #   bash ~/akuma.sh hub 10              hub pour 10 % des bots (30, 100... ; 0 = éteint)
 #   bash ~/akuma.sh etat                résultats, avant / maintenant
+#   bash ~/akuma.sh diag                CPU et déconnexions : d'où ça vient (lecture seule)
 #   bash ~/akuma.sh menage              montre ce que gardent les numéros déconnectés (menage go : allège)
 #   bash ~/akuma.sh retour              URGENCE : ancienne version, hub éteint
 # Ne supprime aucune session et aucun réglage. Garder ce fichier hors de ~/vc : il doit
@@ -203,6 +204,57 @@ JS
   df -hP "$DIR" | awk 'NR==2{print "Disque : " $3 " utilisés, " $4 " libres (" $5 ")"}'; df -iP "$DIR" | awk 'NR==2{print "Nombre de fichiers : " $3 " sur " $2 " possibles (" $5 ")"}'
 }
 
+# Lecture seule : qui utilise le CPU, déconnexions par heure et par code, profil du worker le plus chargé.
+diag() {
+  echo "Version $(git log -1 --format=%h), node $(node -v), $(nproc) cœurs, charge $(cut -d' ' -f1-3 /proc/loadavg)"
+  echo "$(grep -E '^HUB_' .env | tr '\n' ' ')"
+  echo "-- attente disque"; vmstat 4 2 2>/dev/null | tail -1 | awk '{print "en attente CPU " $1 ", bloqués disque " $2 ", CPU bots " $13 "%, système " $14 "%, libre " $15 "%, disque " $16 "%, volé " $17 "%"}'
+  node - "$DIR" <<'JS'
+const fs = require('fs'), path = require('path'), http = require('http'); const dir = process.argv[2];
+const req = require('module').createRequire(dir + '/package.json'); const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const snap = () => { const m = new Map(); for (const p of fs.readdirSync('/proc')) if (/^\d+$/.test(p)) try { const s = fs.readFileSync(`/proc/${p}/stat`, 'utf8'); const a = s.slice(s.lastIndexOf(')') + 2).split(' '); m.set(p, { name: s.slice(s.indexOf('(') + 1, s.lastIndexOf(')')), t: +a[11] + +a[12] }); } catch (_) {} return m; };
+const rd = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (_) { return ''; } };
+const tail = (f) => { try { const d = fs.openSync(f, 'r'), z = fs.fstatSync(d).size, k = Math.min(z, 1048576), b = Buffer.alloc(k); fs.readSync(d, b, 0, k, z - k); fs.closeSync(d); return b.toString('utf8'); } catch (_) { return ''; } }; // 1 Mo au plus par bot
+(async () => {
+  const a = snap(); await wait(10000); const b = snap(); const by = {}; let top = null;
+  for (const [p, x] of b) { const cpu = (x.t - (a.get(p) || { t: x.t }).t) / 10; if (p === String(process.pid)) continue;
+    const cmd = rd(`/proc/${p}/cmdline`); let cwd = ''; try { cwd = fs.readlinkSync(`/proc/${p}/cwd`); } catch (_) {}
+    let k = x.name; const here = cwd === dir || cwd.startsWith(dir + '/');
+    if (/hubWorker\.js/.test(cmd) && here) { k = 'akuma: hub'; if (!top || cpu > top.cpu) top = { p, cpu }; } else if (/manager\.js/.test(cmd) && here) k = 'akuma: manager'; else if (here) k = 'akuma: ' + x.name;
+    else if (/node|MainThread/.test(x.name)) k = x.name + ' ' + cwd.split('/').slice(0, 4).join('/');
+    (by[k] = by[k] || { cpu: 0, n: 0 }).cpu += cpu; by[k].n++; }
+  console.log('-- CPU sur 10 s (100% = 1 cœur)'); for (const [k, v] of Object.entries(by).sort((x, y) => y[1].cpu - x[1].cpu).slice(0, 10)) console.log(`${Math.round(v.cpu)}%  ${k} (${v.n})`);
+
+  // déconnexions, par heure et par code
+  const H = {}; const bots = {}; const since = Date.now() - 12 * 3600000;
+  for (const n of fs.readdirSync(dir + '/instances')) { if (!fs.existsSync(`${dir}/instances/${n}/session/creds.json`)) continue;
+    for (const m of tail(`${dir}/instances/${n}/bot.log`).matchAll(/^\[(\d{4}-\d\d-\d\dT\d\d):(\d)[^\]]*\].*Connection closed - Status: (\w+)/gm)) {
+      const t = Date.parse(m[1] + ':00:00Z'); if (t < since) continue; const h = m[1].slice(11) + 'h' + m[2] + '0'; const old = t < Date.now() - 2 * 3600000 ? m[1].slice(11) + 'h' : h;
+      (H[old] = H[old] || { t, c: {} }).c[m[3]] = (H[old].c[m[3]] || 0) + 1; if (t >= Date.now() - 3600000) bots[n] = (bots[n] || 0) + 1; } }
+  console.log('-- Déconnexions (heure UTC ; par 10 min pour les 2 dernières heures) code=nombre'); for (const [h, v] of Object.entries(H).sort((x, y) => x[1].t - y[1].t || x[0].localeCompare(y[0]))) console.log(h + '  ' + Object.entries(v.c).sort((x, y) => y[1] - x[1]).map(([c, k]) => c + '=' + k).join(' '));
+  const B = Object.values(bots).sort((x, y) => y - x); console.log(`Bots concernés depuis 1 h : ${B.length}, les 10 pires : ${B.slice(0, 10).join(', ')}`);
+
+  // profil du worker le plus chargé (port local, refermé ensuite)
+  if (!top) return; console.log(`-- Worker le plus chargé : ${Math.round(top.cpu)}%`);
+  process.kill(+top.p, 'SIGUSR1'); await wait(2500);
+  const list = await new Promise((r) => http.get('http://127.0.0.1:9229/json', (x) => { let d = ''; x.on('data', (c) => d += c); x.on('end', () => { try { r(JSON.parse(d)); } catch (_) { r([]); } }); }).on('error', () => r([])));
+  if (!list[0]) return console.log('(profil indisponible)');
+  const ws = new (req('ws'))(list[0].webSocketDebuggerUrl, { maxPayload: 0 }); let id = 0; const cb = new Map();
+  ws.on('message', (d) => { const m = JSON.parse(d); if (cb.has(m.id)) { cb.get(m.id)(m.result || {}); cb.delete(m.id); } }); ws.on('error', () => {});
+  await new Promise((r) => ws.on('open', r)); const call = (method, params) => new Promise((r) => { cb.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
+  await call('Profiler.enable'); await call('Profiler.setSamplingInterval', { interval: 1000 }); await call('Profiler.start'); await wait(15000); const { profile } = await call('Profiler.stop');
+  await call('Runtime.evaluate', { expression: "process.getBuiltinModule?process.getBuiltinModule('timers').setTimeout(()=>process.getBuiltinModule('inspector').close(),500):process._debugEnd();0" }); ws.terminate();
+  if (!profile) return; const N = new Map(profile.nodes.map((n) => [n.id, n])); for (const n of profile.nodes) for (const c of n.children || []) N.get(c).parent = n;
+  const short = (u) => u.replace(/^file:\/\//, '').replace(/.*\/instances\/\d+\//, '').replace(dir + '/', '').replace('node_modules/', '~'); const self = {}, own = {}; let all = 0, idle = 0;
+  profile.samples.forEach((s, i) => { const n = N.get(s), t = profile.timeDeltas[i], c = n.callFrame; all += t; if (c.functionName === '(idle)') { idle += t; return; }
+    const k = `${c.functionName || '(anonyme)'} ${short(c.url)}:${c.lineNumber + 1}`; self[k] = (self[k] || 0) + t;
+    let q = n; while (q && (!q.callFrame.url || /^node:|node_modules|botContext/.test(q.callFrame.url))) q = q.parent; const o = q ? `${q.callFrame.functionName || '(anonyme)'} ${short(q.callFrame.url)}:${q.callFrame.lineNumber + 1}` : '(baileys / node seul)'; own[o] = (own[o] || 0) + t; });
+  const show = (o, k) => Object.entries(o).sort((x, y) => y[1] - x[1]).slice(0, k).forEach(([f, t]) => console.log(`${(100 * t / all).toFixed(1)}%  ${f}`));
+  console.log(`occupé ${Math.round(100 - 100 * idle / all)}% du temps`); console.log('-- fonctions'); show(self, 18); console.log('-- code du bot responsable'); show(own, 14);
+})().catch((e) => console.log('diag:', e.message)).finally(() => setTimeout(() => process.exit(), 300));
+JS
+}
+
 main() {
   cd "$DIR" 2>/dev/null || die "Dossier $DIR introuvable."
   [ -f manager.js ] && [ -d .git ] || die "$DIR n'est pas le dossier du bot."
@@ -215,10 +267,11 @@ main() {
     maj) maj ;;
     retour) retour ;;
     etat) etat ;;
+    diag) diag ;;
     menage) menage "$2" ;;
     essai) [ -n "$2" ] || die "Exemple : bash ~/akuma.sh essai 2250700000001,2250700000002"; hub 100 "$2" ;;
     hub) [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le 100 ] || die "Exemple : bash ~/akuma.sh hub 10"; hub "$2" "" ;;
-    *) echo "Commandes : maj | essai num1,num2 | hub 10 | etat | menage | retour" ;;
+    *) echo "Commandes : maj | essai num1,num2 | hub 10 | etat | diag | menage | retour" ;;
   esac
 }
 main "$@"; exit
