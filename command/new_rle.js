@@ -147,7 +147,7 @@ exports.default = {
                 await sock.sendMessage(chatId, { text: '📦 Decompressing...', ...channelInfo }, { quoted: message });
                 const inFile = path_1.default.join(tempDir, `rle_dec_in_${id}.txt`);
                 fs_1.default.writeFileSync(inFile, encodedData);
-                const { stdout, stderr } = await execAsync(`"${binPath}" decompress text "${encodedData.replace(/"/g, '\\"')}"`, { timeout: 60000, maxBuffer: 100 * 1024 * 1024 });
+                const { stdout, stderr } = await execAsync(`"${binPath}" decompress text "${encodedData.replace(/[\\"$`]/g, '\\$&')}"`, { timeout: 60000, maxBuffer: 100 * 1024 * 1024 });
                 if (stderr && !stdout) {
                     return await sock.sendMessage(chatId, { text: `❌ ${stderr.trim()}`, ...channelInfo }, { quoted: message });
                 }

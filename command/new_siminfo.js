@@ -15,7 +15,7 @@ exports.default = {
     usage: '.siminfo <phone number with country code>\nExample: .siminfo +91XXXXXXXX',
     async handler(sock, message, args, context) {
         const { chatId, channelInfo } = context;
-        const input = args.join('').trim().replace(/\s+/g, '');
+        const input = args.join('').replace(/[^\d+]/g, ''); // goes into a shell command: digits only
         if (!input) {
             return await sock.sendMessage(chatId, {
                 text: `📱 *SIM / Phone Info*\n\n` +

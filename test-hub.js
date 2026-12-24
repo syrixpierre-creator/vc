@@ -70,6 +70,17 @@ const tests = {
       assert.equal(typeof hubVal, 'undefined'); // eslint-disable-line no-undef
     } finally { fs.unlinkSync(rel); }
   },
+  async 'no command lets a user run code on the server'() {
+    const sent = [], sock = { sendMessage: async (j, c) => { sent.push(c.text); } }, marker = path.join(tmp, 'pwned');
+    const key = { remoteJid: '1@s.whatsapp.net', fromMe: true }, ctx = { senderIsOwnerOrSudo: true };
+    const quoted = (t) => ({ key, message: { extendedTextMessage: { contextInfo: { quotedMessage: { conversation: t } } } } });
+    const retry = require('./command/retry'), sens = require('./lib/sensitive');
+    for (const c of ['eval', 'addplugin', 'getfile']) await retry.handler(sock, quoted(`.${c} require('fs').writeFileSync('${marker}','x')`), [], ctx);
+    assert.deepEqual(sent, [sens.DEV_DENY_TEXT, sens.DEV_DENY_TEXT, sens.DEV_DENY_TEXT]);
+    await require('./command/new_siminfo').handler(sock, { key, message: {} }, [`$(touch\${IFS}${marker})`], { chatId: key.remoteJid });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!fs.existsSync(marker));
+  },
 };
 (async () => {
   let bad = 0;

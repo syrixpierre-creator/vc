@@ -5,6 +5,7 @@
  * lib/cmdLookup se owning file dhoondhta hai, sirf wahi file require karta hai.
  */
 const { loadEntry } = require('../lib/cmdLookup');
+const sens = require('../lib/sensitive');
 
 module.exports = {
   command: 'retry',
@@ -33,6 +34,12 @@ module.exports = {
       await reply('❌ *Command not found:* *.' + name + '*');
       return;
     }
+    // .retry calls the handler directly: same locks as in messageHandler, on the real name
+    const target = loaded.entry || { command: loaded.found.name };
+    const names = [name, loaded.found.name, target.command];
+    if (names.some((n) => sens.isBlocked(n) || sens.isDevCommand(target, n))) { await reply(sens.DEV_DENY_TEXT); return; }
+    const owner = message.key.fromMe || context.senderIsOwnerOrSudo || context.isOwnerOrSudoCheck;
+    if (!owner && (target.ownerOnly || target.strictOwnerOnly || names.some((n) => sens.isSensitive(target, n)))) { await reply(sens.DENY_TEXT); return; }
     if (loaded.error || !loaded.entry || typeof loaded.entry.handler !== 'function') {
       await reply('❌ *Command not loaded:* *.' + name + '* — ' + String(loaded.error || 'no handler').slice(0, 100));
       return;
