@@ -75,14 +75,22 @@ JS
 backup() {
   B="$SAVE/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$B" || die "Impossible de créer $B"; chmod 700 "$SAVE" "$B"
   say "Copie de secours dans $B"
-  # seulement les bots qui ont une session : la mise à jour ne touche pas aux autres dossiers
-  { linked | while read -r n; do ls "instances/$n/session/creds.json"
-      find "instances/$n/data" "instances/$n"/baileys_store.db* "instances/$n/.env" "instances/$n/command" "instances/$n/store-plugins" -type f -size -2048k 2>/dev/null; done
-    find data -type f -size -2048k; ls .env bots.json 2>/dev/null; } > "$B/liste"
-  local need free_; need=$(tr '\n' '\0' < "$B/liste" | du -cm --files0-from=- 2>/dev/null | tail -1 | cut -f1); free_=$(df -Pm "$SAVE" | awk 'NR==2{print $4}')
-  [ "${free_:-0}" -gt $(( ${need:-0} + 1000 )) ] || die "Pas assez de place : $free_ Mo libres, il faut ${need} Mo + 1 Go. Rien n'a été changé."
-  tar czf "$B/reglages.tar.gz" -T "$B/liste" 2>/dev/null; [ $? -le 1 ] && tar tzf "$B/reglages.tar.gz" >/dev/null || die "La copie a échoué. Rien n'a été changé."
-  copy_creds "$B"; echo "✅ $(du -sh "$B" | cut -f1)"
+  # Les bots tournent encore : un fichier peut disparaître pendant la copie (déconnexion), ce n'est
+  # pas une erreur. Seulement sessions et réglages des bots reliés : la mise à jour ne touche à rien d'autre.
+  linked > "$B/numeros"; local n; n=$(wc -l < "$B/numeros"); echo "$n bots avec une session"
+  copy_creds "$B" 2>/dev/null
+  local got; got=$(cd "$B" && linked | wc -l)
+  [ "$got" -ge $(( n - n / 20 - 1 )) ] || die "La copie des sessions a échoué ($got sur $n). Rien n'a été changé."
+  echo "✅ $got sessions copiées, réglages en cours..."
+  { sed 's|.*|instances/&/data|' "$B/numeros" | tr '\n' '\0' | xargs -0 -r sh -c 'find "$@" -maxdepth 1 -type f -name "*.json" -size -512k' sh
+    sed 's|.*|instances/&/.env|' "$B/numeros" | while read -r f; do [ -f "$f" ] && echo "$f"; done
+    ls .env bots.json; } > "$B/liste" 2>/dev/null
+  local free_; free_=$(df -Pm "$SAVE" | awk 'NR==2{print $4}')
+  [ "${free_:-0}" -gt 2000 ] || die "Pas assez de place : $free_ Mo libres, il faut 2 Go. Rien n'a été changé."
+  tar cf - -T "$B/liste" 2>"$B/erreurs" | gzip -1 > "$B/reglages.tar.gz"
+  local kept; kept=$(tar tzf "$B/reglages.tar.gz" 2>/dev/null | wc -l); n=$(wc -l < "$B/liste")
+  [ "$kept" -ge $(( n - n / 20 - 1 )) ] || { tail -3 "$B/erreurs"; die "La copie des réglages a échoué ($kept sur $n). Rien n'a été changé."; }
+  echo "✅ $kept fichiers de réglages copiés"
 }
 linked() { local f; for f in instances/*/session/creds.json; do [ -f "$f" ] && { f=${f#instances/}; echo "${f%%/*}"; }; done; }
 copy_creds() { linked | sed 's|.*|instances/&/session/creds.json|' | tr '\n' '\0' | xargs -0 -r cp --parents -p -t "$1"; }
@@ -106,7 +114,7 @@ maj() {
     { echo "SHA=$(git rev-parse HEAD)"; echo "REF=$(git symbolic-ref -q --short HEAD)"; echo "ACTIFS=$(active)"; echo "RAM=$(ram)"; echo "CHARGE=$(cut -d' ' -f2 /proc/loadavg)"; } > "$SAVE/version-avant"
   fi
   local first=1; is_new && [ -f "$SAVE/version-avant" ] && first=0
-  copy_creds "$B"          # la plus récente possible, juste avant l'arrêt
+  copy_creds "$B" 2>/dev/null   # la plus récente possible, juste avant l'arrêt
   stop_bots
   check_sessions "$B/instances" fix
   if ! git checkout -q -B "$BRANCH" "$new"; then start_bots; die "Installation refusée par git : l'ancienne version a été relancée."; fi
@@ -200,6 +208,8 @@ main() {
   [ -f manager.js ] && [ -d .git ] || die "$DIR n'est pas le dossier du bot."
   command -v pm2 >/dev/null || die "pm2 introuvable."
   mkdir -p "$SAVE" && chmod 700 "$SAVE"
+  # si la connexion coupe, la commande va jusqu'au bout ; tout est noté dans journal.txt
+  case "$1" in maj|retour|essai|hub) trap '' HUP; exec > >(tee -a "$SAVE/journal.txt") 2>&1; trap 'sleep 0.3' EXIT;; esac
   case "$1" in maj|retour|essai|hub|menage) exec 9>"$SAVE/.verrou"; flock -n 9 || die "Une autre commande akuma.sh est en cours.";; esac
   case "$1" in
     maj) maj ;;
