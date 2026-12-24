@@ -652,6 +652,10 @@ async function reconcile() {
     if (!b.enabled) continue;
     const r = rt(b.number);
     if (r.child || r.timer && r.wantRunning) continue;
+    // refused / paused / crash-looping bots stay stopped until their wait is over (the
+    // watchdog starts them again then): bots.json changes all the time and restarted them at once
+    if (r.permanentError || r.status === 'crashed') continue;
+    if (r.retryAt && Date.now() < r.retryAt) continue;
     if (!inst.hasSession(b.number)) { updateBotConfig(b.number, { enabled: false }); r.status = 'expired'; continue; }
     r.wantRunning = true;
     r.timer = setTimeout(() => { const fresh = loadBots().find((x) => x.number === b.number); if (fresh && fresh.enabled) startBot(fresh); }, delayMs);
