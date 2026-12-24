@@ -13,23 +13,30 @@ recevaient un message du même contact, le travail du bot B s'exécutait « en t
 les clés de B étaient lues et écrites dans la session de A. Corrigé dans `lib/botContext.js`
 (une file par bot) et `lib/authState.js` (chaque session a un dossier fixe). Test : `node test-hub.js`.
 
-## Relancer (à chaque étape)
+## Commandes
+
+Ne pas faire `git pull` / `git checkout` à la main pendant que les bots tournent : l'ancienne version
+recharge `index.js` toute seule et ouvre une deuxième connexion sur la même session.
+`akuma.sh` arrête les bots avant de changer de version. L'installer hors du dossier du bot :
 
 ```bash
-cd ~/vc && pm2 stop queen-akuma && while [ -f manager.pid ] && kill -0 $(cat manager.pid) 2>/dev/null; do sleep 2; done; rm -f manager.pid && pm2 start queen-akuma
+cd ~/vc && git fetch origin claude/quirky-tesla-9pnjqr && git show FETCH_HEAD:akuma.sh > ~/akuma.sh
 ```
 
-## Étapes (dans `.env`)
+| Commande | Effet |
+|---|---|
+| `bash ~/akuma.sh maj` | teste la nouvelle version à part, copie de secours, puis installe (hub éteint) |
+| `bash ~/akuma.sh essai num1,num2` | hub pour ces bots seulement |
+| `bash ~/akuma.sh hub 10` | hub pour 10 % des bots, puis 30, puis 100 (0 = éteint) |
+| `bash ~/akuma.sh etat` | bots actifs, RAM, charge avant / maintenant, contrôle des sessions |
+| `bash ~/akuma.sh retour` | **urgence** : ancienne version, hub éteint |
 
-1. `HUB_MODE=0` : la mise à jour seule.
-2. `HUB_MODE=1` + `HUB_ONLY=numéro1,numéro2,numéro3` : 3 vrais bots, pendant quelques heures.
-3. Retirer `HUB_ONLY`, mettre `HUB_PERCENT=10`, puis 30, puis 100.
+Le retour garde les sessions actuelles : remettre d'anciennes clés Signal casserait le chiffrement.
+Copies de secours : `~/akuma-sauvegardes/` (contient des sessions : ne jamais la partager).
 
-À chaque étape, attendre la fin du démarrage (1,5 s par bot, environ 12 min pour 467) puis :
+## Vérifier à chaque étape
 
-```bash
-curl -s localhost:5000/health/hub
-```
+Attendre la fin du démarrage (1,5 s par bot, environ 12 min pour 467), puis `bash ~/akuma.sh etat`.
 
 Comparer `hub` et `own_process` : `connected` doit être proche de `running`, et
 `drops_408_10min` rapporté au nombre de bots ne doit pas être plus élevé dans `hub`.

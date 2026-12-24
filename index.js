@@ -138,20 +138,19 @@ process.on('exit', () => {
     }
 });
 
-process.on('SIGINT', () => {
-    if (rl && !rl.closed) {
-        rl.close();
-    }
-    process.exit(0);
-});
-
-process.on('SIGTERM', () => {
-    printLog('warning', 'SIGTERM received (host is stopping the bot). Shutting down gracefully...');
+// pm2 sends SIGINT to the manager and to every bot: same clean stop as SIGTERM
+let stoppingBot = false;
+const stopCleanly = (sig) => {
+    if (stoppingBot) return;
+    stoppingBot = true;
+    printLog('warning', sig + ' received (host is stopping the bot). Shutting down gracefully...');
     try { if (rl && !rl.closed) rl.close(); } catch {}
     try { store.writeToFile(); } catch {}
     // let the session files being written finish (the manager waits ~1 s)
     authState.flush().finally(() => process.exit(0));
-});
+};
+process.on('SIGINT', () => stopCleanly('SIGINT'));
+process.on('SIGTERM', () => stopCleanly('SIGTERM'));
 
 function ensureSessionDirectory() {
     const sessionPath = path.join(__dirname, 'session');
@@ -875,12 +874,7 @@ if (!HUB) server.on('error', (error) => {
     }
 });
 
-let file = require.resolve(__filename);
-if (!HUB) fs.watchFile(file, () => {
-    fs.unwatchFile(file);
-    printLog('info', 'index.js updated, reloading...');
-    delete require.cache[file];
-    require(file);
-});
+// No reload of index.js when the file changes (git checkout / git pull): it opened a second
+// connection on the same session. An update is applied by a restart (akuma.sh).
 
 
