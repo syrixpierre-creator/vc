@@ -81,6 +81,23 @@ const tests = {
     await new Promise((r) => setTimeout(r, 300));
     assert.ok(!fs.existsSync(marker));
   },
+  async 'connections: context kept, no cost that grows with reconnections'() {
+    const { AsyncLocalStorage } = require('async_hooks');
+    const { addTransactionCapability } = await import('@whiskeysockets/baileys');
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
+    const store = () => { const d = {}; return { d, get: async (t, ids) => Object.fromEntries(ids.map((i) => [i, d[t + i]])), set: async (x) => { for (const t in x) for (const i in x[t]) d[t + i] = x[t][i]; } }; };
+    const work = async () => { for (let i = 0; i < 1e5; i++) await null; };
+    const cost = async () => { const c = process.cpuUsage(); await inBot(A, work); return process.cpuUsage(c).user; };
+    const connect = () => inBot(A, async () => { const s = store(), k = addTransactionCapability(s, logger, { maxCommitRetries: 1, delayBetweenTriesMs: 1 });
+      await k.transaction(async () => { assert.ok(k.isInTransaction()); await k.set({ session: { x: 1 } }); assert.equal(s.d.sessionx, undefined); await new Promise((r) => setTimeout(r, 1)); assert.ok(k.isInTransaction()); }, 'x');
+      assert.equal(s.d.sessionx, 1); assert.ok(!k.isInTransaction()); });
+    await connect(); await cost(); const before = await cost();
+    for (let i = 0; i < 100; i++) await connect();
+    const after = await cost(); assert.ok(after < before * 5 + 20000, `${before} -> ${after} us`);
+    const x = new AsyncLocalStorage(), y = new AsyncLocalStorage();
+    await Promise.all([1, 2].map((v) => x.run(v, () => y.run(v * 10, async () => { await null; assert.equal(x.getStore() * 10, y.getStore()); x.exit(() => { assert.equal(x.getStore(), undefined); assert.equal(y.getStore(), v * 10); }); }))));
+    assert.equal(x.getStore(), undefined);
+  },
 };
 (async () => {
   let bad = 0;
