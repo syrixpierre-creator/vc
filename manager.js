@@ -159,6 +159,21 @@ const LOG_LINES = 300;
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const runtime = new Map(); // number -> état vivant
 
+// Black box: when and why the manager stopped (manager-arrets.log, never any secret or message).
+const BLACKBOX = path.join(__dirname, 'manager-arrets.log');
+function note(text) {
+  const line = `${new Date().toISOString()} pid ${process.pid} up ${Math.round(process.uptime())}s ram ${Math.round(process.memoryUsage().rss / 1048576)}MB | ${text}`;
+  try { if (fs.existsSync(BLACKBOX) && fs.statSync(BLACKBOX).size > 1048576) fs.renameSync(BLACKBOX, BLACKBOX.replace('.log', '.old.log')); fs.appendFileSync(BLACKBOX, line.slice(0, 2000) + '\n'); } catch (_) {}
+  console.error(line.slice(0, 2000));
+}
+// One error in the manager used to kill it, and with it every bot and the website.
+let lastError = 0, errorsHidden = 0;
+function keepAlive(kind, e) {
+  if (Date.now() - lastError < 1000) { errorsHidden++; return; }
+  lastError = Date.now();
+  note(`${kind} (manager kept alive${errorsHidden ? `, ${errorsHidden} more not shown` : ''}): ${(e && (e.stack || e.message)) || e}`); errorsHidden = 0;
+}
+
 function rt(number) {
   if (!runtime.has(number)) {
     runtime.set(number, {
@@ -282,7 +297,7 @@ function spawnWorker() {
   workers.set(id, w);
   proc.stdout.on('data', (buf) => { if (process.env.MANAGER_VERBOSE === '1') process.stdout.write(`[worker ${id}] ${buf}`); });
   proc.stderr.on('data', (buf) => console.error(`[worker ${id}] ${String(buf).trim().slice(0, 500)}`));
-  proc.on('error', (e) => console.error(`[worker ${id}] ${e.message}`));
+  proc.on('error', (e) => { console.error(`[worker ${id}] ${e.message}`); if (!proc.pid && w.alive) proc.emit('exit', null, 'not started'); });
   proc.on('message', (m) => {
     if (!m || typeof m !== 'object') return;
     if (m.t === 'hb') { w.hbAt = Date.now(); w.rss = m.rss; w.lag = m.lag; w.p99 = m.p99; return; }
@@ -397,6 +412,13 @@ function startBot(bot) {
   } else {
     const args = ['--preserve-symlinks', '--preserve-symlinks-main', ...BOT_NODE_ARGS, ...(bot.nodeArgs || []), 'index.js'];
     child = spawn(process.execPath, args, { cwd: dir, env: { ...childEnv(bot), HUB_MODE: '0' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    // message to a bot that is closing, or process that could not start: this bot only, not the manager
+    child.on('error', (e) => pushLog(bot.number, `[manager] process error: ${e.message}`));
+    if (!child.pid) {
+      note(`could not start ${bot.number}, retry in 1 min`);
+      r.status = 'paused'; r.retryAt = Date.now() + 60000;
+      return;
+    }
   }
   r.child = child;
   r.status = inst.hasSession(bot.number) ? 'starting' : 'pairing';
@@ -1029,7 +1051,11 @@ function takeLock() {
   try {
     const old = parseInt(fs.readFileSync(lock, 'utf8'), 10);
     if (old && old !== process.pid) {
-      try { process.kill(old, 0); console.log(`⛔ another manager (pid ${old}) already runs in this folder — exit`); process.exit(1); } catch (_) {}
+      // after a kill the number may belong to another program by now: only a real manager.js of this folder counts
+      let live = false;
+      try { live = /manager\.js/.test(fs.readFileSync(`/proc/${old}/cmdline`, 'utf8')) && fs.readlinkSync(`/proc/${old}/cwd`) === fs.realpathSync(__dirname); }
+      catch (_) { if (!fs.existsSync('/proc/self')) try { process.kill(old, 0); live = true; } catch (_) {} }
+      if (live) { note(`another manager (pid ${old}) already runs in this folder — exit`); process.exit(1); }
     }
   } catch (_) {}
   fs.writeFileSync(lock, String(process.pid));
@@ -1039,6 +1065,9 @@ function takeLock() {
 async function main() {
   if (cli(process.argv.slice(2))) return;
   takeLock();
+  process.on('uncaughtException', (e) => keepAlive('error', e));
+  process.on('unhandledRejection', (e) => keepAlive('rejection', e));
+  note('manager started');
 
   if (!ADMIN_PASSWORD) {
     ADMIN_PASSWORD = crypto.randomBytes(6).toString('hex');
@@ -1050,6 +1079,7 @@ async function main() {
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => { try { send(res, 500, { ok: false, error: e.message }); } catch (_) {} });
   });
+  server.on('error', (e) => { note(`website: ${e.message}`); if (!server.listening) process.exit(1); });
   server.listen(PANEL_PORT, () => {
     console.log(`🌐 Panel multi-session : http://localhost:${PANEL_PORT}/  (utilisateur : n'importe lequel, mot de passe : ADMIN_PASSWORD)`);
     if (PUBLIC_PAIRING) console.log(`🔓 Appairage public : http://localhost:${PANEL_PORT}/pair`);
@@ -1082,8 +1112,9 @@ async function main() {
     for (const [, x] of runtime) if (x.child) { try { x.child.kill(sig); } catch (_) {} }
     for (const w of workers.values()) if (w.alive) { try { w.proc.kill(sig); } catch (_) {} }
   };
-  const shutdown = () => {
+  const shutdown = (sig) => {
     if (stopping) return;
+    note(`stop asked (${sig})`);
     stopping = true;
     stoppingAll = true;
     console.log('Stopping all bots...');
@@ -1094,7 +1125,7 @@ async function main() {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  process.on('exit', () => killAll('SIGKILL'));
+  process.on('exit', (code) => { note(`manager exit (code ${code})`); killAll('SIGKILL'); });
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });
