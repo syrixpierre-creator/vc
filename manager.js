@@ -606,6 +606,27 @@ setInterval(() => {
   }
 }, 30000).unref();
 
+// Numbers without a session (never linked, or unlinked): give their links back to the disk,
+// 10 minutes after their last start, a few numbers at a time.
+const stripped = new Set();
+let stripping = false;
+setInterval(async () => {
+  if (stripping) return;
+  stripping = true;
+  try {
+    let left = 10;
+    for (const n of await fs.promises.readdir(inst.INSTANCES)) {
+      if (!/^\d{10,15}$/.test(n)) continue;
+      const idle = () => { const r = runtime.get(n); return !(r && (r.child || r.wantRunning || Date.now() - (r.startedAt || 0) < 600000)) && !inst.hasSession(n) && !fs.existsSync(path.join(inst.instanceDir(n), 'session', 'creds.json.bak')); };
+      if (!idle()) { stripped.delete(n); continue; }
+      if (stripped.has(n)) continue;
+      const removed = await inst.stripLinks(n, idle);
+      if (idle()) stripped.add(n);
+      if (removed && --left <= 0) break;
+    }
+  } catch (e) { note(`links cleanup: ${e.message}`); } finally { stripping = false; }
+}, 30000).unref();
+
 // .channelreact — every connected bot (of every server) reacts to one channel post.
 const reactJobs = new Map();
 function reactLocal(req) {
@@ -1058,15 +1079,15 @@ function takeLock() {
       if (live) { note(`another manager (pid ${old}) already runs in this folder — exit`); process.exit(1); }
     }
   } catch (_) {}
-  fs.writeFileSync(lock, String(process.pid));
+  try { fs.writeFileSync(lock, String(process.pid)); } catch (e) { note(`manager.pid not written (${e.message}) — going on`); } // full disk
   process.on('exit', () => { try { if (fs.readFileSync(lock, 'utf8') === String(process.pid)) fs.unlinkSync(lock); } catch (_) {} });
 }
 
 async function main() {
   if (cli(process.argv.slice(2))) return;
-  takeLock();
   process.on('uncaughtException', (e) => keepAlive('error', e));
   process.on('unhandledRejection', (e) => keepAlive('rejection', e));
+  takeLock();
   note('manager started');
 
   if (!ADMIN_PASSWORD) {

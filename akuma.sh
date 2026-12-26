@@ -74,6 +74,8 @@ JS
 }
 
 backup() {
+  local files; files=$(df --output=iavail "$DIR" | tail -1 | tr -dc 0-9)
+  [ "${files:-0}" -gt 200000 ] || die "Le disque ne peut presque plus créer de fichiers ($files). Rien n'a été changé. Montre-moi : df -i /"
   B="$SAVE/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$B" || die "Impossible de créer $B"; chmod 700 "$SAVE" "$B"
   say "Copie de secours dans $B"
   # Les bots tournent encore : un fichier peut disparaître pendant la copie (déconnexion), ce n'est
@@ -158,6 +160,7 @@ etat() {
   echo "Réglage : $(grep -E '^HUB_(MODE|ONLY|PERCENT)=' .env | tr '\n' ' ')"
   [ -f "$SAVE/version-avant" ] && echo "Avant       : $(grep ^ACTIFS= "$SAVE/version-avant" | cut -d= -f2) bots actifs, $(grep ^RAM= "$SAVE/version-avant" | cut -d= -f2) Mo de RAM, charge $(grep ^CHARGE= "$SAVE/version-avant" | cut -d= -f2)"
   echo "Maintenant  : $(active) bots actifs, $(ram) Mo de RAM, charge $(cut -d' ' -f2 /proc/loadavg)"
+  echo "Disque      : $(df --output=pcent "$DIR" | tail -1 | tr -d ' ') de la place, $(df --output=ipcent "$DIR" | tail -1 | tr -d ' ') du nombre de fichiers"
   is_new && { curl -s -m 10 "localhost:$(port)/health/hub"; echo; }
   check_sessions
 }

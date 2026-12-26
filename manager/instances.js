@@ -84,11 +84,12 @@ function ensureInstance(bot) {
   // versions linked the shared one: unlink it so each bot gets its own (mode: public).
   for (const name of fs.readdirSync(dir)) {
     const p = path.join(dir, name);
-    if (isDbFile(name) && lexists(p) && fs.lstatSync(p).isSymbolicLink()) { try { fs.unlinkSync(p); } catch (_) {} }
+    // (same for old sessions set aside in the main folder: they belong to nobody else)
+    if ((isDbFile(name) || name.startsWith('session')) && lexists(p) && fs.lstatSync(p).isSymbolicLink()) { try { fs.unlinkSync(p); } catch (_) {} }
   }
 
   for (const name of fs.readdirSync(ROOT)) {
-    if (PRIVATE.has(name) || name.endsWith('.log') || isDbFile(name)) continue;
+    if (PRIVATE.has(name) || name.startsWith('session') || name.endsWith('.log') || isDbFile(name)) continue;
     const src = path.join(ROOT, name);
     const dst = path.join(dir, name);
     let st; try { st = fs.statSync(src); } catch (_) { continue; }
@@ -142,6 +143,27 @@ function hasSession(number) {
   return fs.existsSync(path.join(instanceDir(number), 'session', 'creds.json'));
 }
 
+/**
+ * About 3,100 links to the shared code per number: thousands of numbers that never finished
+ * linking filled the disk (no file could be created any more) and stopped everything.
+ * Removes ONLY these links (ensureInstance makes them again at the next start); settings,
+ * sessions and the bot's own files stay. idle() is asked before each batch: never while it runs.
+ */
+async function stripLinks(number, idle) {
+  const dir = instanceDir(number);
+  let n = 0;
+  for (const d of [dir, ...[...PER_FILE].map((x) => path.join(dir, x))]) {
+    let list; try { if (fs.lstatSync(d).isSymbolicLink()) continue; list = await fs.promises.readdir(d, { withFileTypes: true }); } catch (_) { continue; }
+    const links = list.filter((e) => e.isSymbolicLink()).map((e) => path.join(d, e.name));
+    for (let i = 0; i < links.length; i += 100) {
+      if (!idle()) return n;
+      for (const p of links.slice(i, i + 100)) { try { fs.unlinkSync(p); n++; } catch (_) {} }
+      await new Promise((res) => setImmediate(res));
+    }
+  }
+  return n;
+}
+
 function resetSession(number) {
   const s = path.join(instanceDir(number), 'session');
   fs.rmSync(s, { recursive: true, force: true });
@@ -154,5 +176,5 @@ function deleteInstance(number) {
 
 module.exports = {
   ROOT, INSTANCES, cleanNumber, instanceDir, ensureInstance, setOwner,
-  hasSession, resetSession, deleteInstance,
+  hasSession, stripLinks, resetSession, deleteInstance,
 };
