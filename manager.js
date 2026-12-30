@@ -20,7 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const inst = require('./manager/instances');
 
 try { require('dotenv').config({ path: path.join(__dirname, '.env') }); } catch (_) {}
@@ -626,6 +626,31 @@ setInterval(async () => {
     }
   } catch (e) { note(`links cleanup: ${e.message}`); } finally { stripping = false; }
 }, 30000).unref();
+
+// session.loggedout-*: sessions WhatsApp refused (401), set aside by the bot. Their thousands of key
+// files are useless afterwards and filled the disk (24 million files, 95 GB). Once a day, for those
+// older than a day: only creds.json* (the identity) is kept. The live "session" folder is never touched.
+const lightened = new Set();
+let lightening = false;
+async function lightenOldSessions() {
+  if (lightening) return;
+  lightening = true;
+  try {
+    const parents = [__dirname];
+    for (const n of await fs.promises.readdir(inst.INSTANCES)) if (/^\d{10,15}$/.test(n)) parents.push(inst.instanceDir(n));
+    for (const p of parents) {
+      let list; try { list = await fs.promises.readdir(p, { withFileTypes: true }); } catch (_) { continue; }
+      for (const e of list) {
+        const m = e.name.match(/^session\.loggedout-(\d{13})$/), dir = path.join(p, e.name);
+        if (!m || !e.isDirectory() || lightened.has(dir) || Date.now() - m[1] < 86400000) continue; // a link is not a directory here
+        const err = await new Promise((res) => execFile('ionice', ['-c3', 'nice', '-n', '19', 'find', dir, '-mindepth', '1', '-maxdepth', '1', '-type', 'f', '!', '-name', 'creds.json*', '-delete'], (x) => res(x)));
+        if (err) { note(`old sessions cleanup: ${err.message}`); if (err.code === 'ENOENT') return; } else lightened.add(dir);
+      }
+    }
+  } catch (e) { note(`old sessions cleanup: ${e.message}`); } finally { lightening = false; }
+}
+setTimeout(lightenOldSessions, (parseFloat(process.env.OLD_SESSIONS_FIRST_MIN || '') || 30) * 60000).unref(); // once the bots are back
+setInterval(lightenOldSessions, 86400000).unref();
 
 // .channelreact — every connected bot (of every server) reacts to one channel post.
 const reactJobs = new Map();
